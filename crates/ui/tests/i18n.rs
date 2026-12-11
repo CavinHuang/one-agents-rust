@@ -45,3 +45,47 @@ fn translations(source: &str) -> Vec<(String, Vec<String>)> {
     keys.sort();
     keys
 }
+
+#[test]
+fn every_key_the_code_uses_is_translated() {
+    let translated: Vec<String> = translations(include_str!("../locales/en.yml"))
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    let mut used = Vec::new();
+    collect_keys(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut used,
+    );
+    assert!(!used.is_empty());
+    for key in used {
+        assert!(translated.contains(&key), "`{key}` has no translation");
+    }
+}
+
+/// Every key passed to `t!` in the Rust files under `dir`.
+fn collect_keys(dir: &std::path::Path, keys: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).expect("the source directory can be read") {
+        let path = entry.expect("a readable entry").path();
+        if path.is_dir() {
+            collect_keys(&path, keys);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let source = std::fs::read_to_string(&path).expect("a Rust file can be read");
+            keys.extend(
+                source
+                    .match_indices("t!(\"")
+                    // `format!(` ends with the same letters; a key follows the macro alone.
+                    .filter(|(at, _)| {
+                        !source[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                    })
+                    .map(|(at, _)| {
+                        source[at + 4..]
+                            .split('"')
+                            .next()
+                            .unwrap_or_default()
+                            .to_string()
+                    }),
+            );
+        }
+    }
+}

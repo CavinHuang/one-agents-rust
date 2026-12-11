@@ -1,10 +1,10 @@
 #![allow(dead_code)]
-//! Mounts the application in a headless window the way the binary does.
+//! Mounts the shell in a headless window the way the binary does.
 use gpui_kit::base::Root;
-use gpui_kit::{AppContext as _, Pixels, Size, TestAppContext, WindowHandle, px, size};
+use gpui_kit::{AppContext as _, Entity, Pixels, Size, TestAppContext, WindowHandle, px, size};
 use std::sync::{Mutex, MutexGuard};
 
-use onerust_ui::{run::Boot, theme};
+use onerust_ui::{placeholder::Snapshot, shell::AppShell, theme};
 
 /// The window the reference screenshots were taken in.
 pub const DESKTOP: Size<Pixels> = size(px(1826.), px(1009.));
@@ -30,8 +30,26 @@ pub fn init(cx: &mut TestAppContext) {
     });
 }
 
-/// Open a window of the given size showing the application's root view.
-pub fn open_boot(cx: &mut TestAppContext, size: Size<Pixels>) -> WindowHandle<Root> {
+/// Open a window of the given size showing a fresh shell.
+pub fn open_shell(
+    cx: &mut TestAppContext,
+    size: Size<Pixels>,
+) -> (WindowHandle<Root>, Entity<AppShell>) {
+    open_shell_with(cx, size, Snapshot::sample())
+}
+
+/// Open a window of the given size showing a shell driven by `data`.
+pub fn open_shell_with(
+    cx: &mut TestAppContext,
+    size: Size<Pixels>,
+    data: Snapshot,
+) -> (WindowHandle<Root>, Entity<AppShell>) {
     init(cx);
-    cx.open_window(size, |window, cx| Root::new(cx.new(Boot::new), window, cx))
+    let mut content = None;
+    let window = cx.open_window(size, |window, cx| {
+        let view = cx.new(|cx| AppShell::with_data(data, cx));
+        content = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, content.expect("the window ran its builder"))
 }

@@ -1,7 +1,6 @@
 mod support;
 
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AppContext as _, AssetSource as _, Size, TestAppContext, WindowBounds, px, size};
+use gpui_kit::{AssetSource as _, TestAppContext, WindowBounds, px, size};
 use onerust_ui::{assets, run, theme};
 
 #[gpui_kit::test]
@@ -14,18 +13,6 @@ fn the_main_window_starts_useful_and_never_shrinks_below_the_minimum(cx: &mut Te
     };
     assert_eq!(bounds.size, size(px(1280.), px(720.)));
     assert_eq!(options.window_min_size, Some(size(px(960.), px(600.))));
-}
-
-#[gpui_kit::test]
-fn the_boot_view_fills_its_window(cx: &mut TestAppContext) {
-    let window = support::open_boot(cx, support::DESKTOP);
-
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        let boot: Size<_> = window.find("boot").bounds().size;
-        assert_eq!(boot, size(px(1826.), px(1009.)));
-    })
-    .unwrap();
 }
 
 #[gpui_kit::test]

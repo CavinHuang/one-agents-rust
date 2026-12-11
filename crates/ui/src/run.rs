@@ -1,13 +1,11 @@
 //! Application bootstrap: assets, theme and the main window.
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Pixels, Result, Size, Task,
     TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
-use gpui_kit::{Context, Render, Styled, TestSupportExt as _, Window, div, prelude::*};
 
-use crate::{assets, perf, theme};
+use crate::{assets, perf, shell::AppShell, theme};
 
 /// Size of the main window on first launch, in points.
 const WINDOW_WIDTH: f32 = 1280.;
@@ -31,33 +29,11 @@ pub fn run() {
         });
 }
 
-/// Open the main window; resolves to its handle and the view it shows.
-pub fn open_main_window(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Boot>)>> {
-    gpui_kit::open_window(main_window_options(cx), cx, |_, cx| cx.new(Boot::new))
+/// Open the main window; resolves to its handle and the shell it shows.
+pub fn open_main_window(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<AppShell>)>> {
+    gpui_kit::open_window(main_window_options(cx), cx, |_, cx| cx.new(AppShell::new))
 }
 
-/// What the window shows until the shell is assembled: a surface in the theme's
-/// colors.
-pub struct Boot;
-
-impl Boot {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
-        Self
-    }
-}
-
-impl Render for Boot {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        perf::log_first_frame();
-        div()
-            .id("boot")
-            .test_support()
-            .size_full()
-            .bg(cx.theme().background)
-    }
-}
-
-/// The main window's size, limits and title bar.
 pub fn main_window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(centered(
