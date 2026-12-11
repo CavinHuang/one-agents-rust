@@ -1,4 +1,6 @@
 //! The application shell: a title bar on top, the sidebar and the main pane below.
+use std::{cell::Cell, rc::Rc};
+
 pub mod dock;
 pub mod splitter;
 
@@ -9,8 +11,8 @@ mod widgets;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
-    AnyElement, App, Context, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Render, Styled, TestSupportExt as _, Window, canvas, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Render, Styled, TestSupportExt as _, Window, canvas, div, prelude::*, px,
 };
 use rust_i18n::t;
 
@@ -39,6 +41,9 @@ pub struct AppShell {
     sidebar: SidebarLayout,
     /// The pointer held on the divider.
     press: Option<Press>,
+    /// Where the focused session's row was last painted. The sidebar reports
+    /// it while painting, so the shell knows it one frame later.
+    session_row: Rc<Cell<Option<Bounds<Pixels>>>>,
     data: Snapshot,
 }
 
@@ -63,6 +68,7 @@ impl AppShell {
             route: Route::Workspace,
             sidebar: SidebarLayout::DEFAULT,
             press: None,
+            session_row: Rc::default(),
             data,
         }
     }
@@ -77,6 +83,10 @@ impl AppShell {
 
     pub fn data(&self) -> &Snapshot {
         &self.data
+    }
+
+    fn session_row(&self) -> &Rc<Cell<Option<Bounds<Pixels>>>> {
+        &self.session_row
     }
 
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
@@ -145,9 +155,18 @@ impl AppShell {
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         perf::log_first_frame();
+        // Nothing reports where the focused session's row is unless a sidebar
+        // shows one, and the mark on the divider has to go with it.
+        let mode = self.sidebar.mode;
+        if mode == SidebarMode::Hidden || self.data.focused_session().is_none() {
+            let stale = self.session_row.replace(None).is_some();
+            if stale && mode != SidebarMode::Hidden {
+                cx.notify();
+            }
+        }
+
         let theme = cx.theme();
         let sidebar_width = self.sidebar_width(window);
-        let mode = self.sidebar.mode;
         let tracker = self.press.is_some().then(|| drag_tracker(cx));
         let hint = self.press.filter(|press| press.dragging).and_then(|press| {
             self.sidebar
@@ -160,6 +179,11 @@ impl Render for AppShell {
         };
         let main = main_pane::render(self, cx);
         let divider = (mode == SidebarMode::Full).then(|| divider(sidebar_width, cx));
+        // The mark goes after the main pane: it reaches past the sidebar, which
+        // the pane would otherwise paint over.
+        let session_tab = (mode != SidebarMode::Hidden)
+            .then(|| sidebar::session_tab(self.session_row.get(), sidebar_width, cx))
+            .flatten();
 
         div()
             .id("shell")
@@ -183,6 +207,7 @@ impl Render for AppShell {
                     .children(side)
                     .child(main)
                     .children(divider)
+                    .children(session_tab)
                     .children(tracker)
                     .when_some(hint, |body, hint| {
                         body.child(snap_badge(hint, sidebar_width, cx))

@@ -382,11 +382,23 @@ fn the_sidebar_follows_the_measured_layout(cx: &mut TestAppContext) {
         // Where each part of the sidebar sits: top, height, left, width. The
         // numbers are read off the reference screenshot.
         assert_eq!(frame_of(window, "identity"), (40., 92., 0., 364.));
+        // The mark and the name form one group, centred in the sidebar.
+        let mark = window.find("identity-mark").bounds();
+        let name = window.find("identity-name").bounds();
+        assert!(near(mark.size.width.as_f32(), 21.));
+        assert!(near(mark.size.height.as_f32(), 21.));
+        assert!(near((mark.origin.x + name.right()).as_f32() / 2., 182.));
+        assert!(near(mark.center().y.as_f32(), name.center().y.as_f32()));
         assert_eq!(frame_of(window, "navigation"), (132., 32., 0., 364.));
         assert_eq!(frame_of(window, "section-header"), (176., 24., 0., 364.));
+        // One card encloses the project's header, its files row and its sessions.
+        assert_eq!(
+            frame_of(window, ElementId::NamedInteger("project-group".into(), 0)),
+            (202., 136., 8., 348.)
+        );
         assert_eq!(
             frame_of(window, ElementId::NamedInteger("project-card".into(), 0)),
-            (202., 69., 8., 348.)
+            (203., 68., 9., 346.)
         );
         assert_eq!(
             frame_of(window, ElementId::NamedInteger("session-card".into(), 0)),
@@ -394,6 +406,88 @@ fn the_sidebar_follows_the_measured_layout(cx: &mut TestAppContext) {
         );
         assert_eq!(frame_of(window, "checklist-capsule"), (940., 26., 8., 348.));
         assert_eq!(frame_of(window, "dock"), (971., 38., 0., 364.));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_focused_session_is_marked_on_the_divider(cx: &mut TestAppContext) {
+    let (window, _shell) = support::open_shell(cx, DESKTOP);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // A 43-point handle on the divider, centred on the focused session's
+        // row and starting just outside the session card.
+        let row = window
+            .find(ElementId::NamedInteger("session-card".into(), 0))
+            .bounds();
+        let tab = window.find("session-tab").bounds();
+        assert!(near(tab.origin.y.as_f32(), 280.5), "{tab:?}");
+        assert!(near(tab.size.height.as_f32(), 43.), "{tab:?}");
+        assert!(near(tab.origin.x.as_f32(), 364.), "{tab:?}");
+        assert!(near(tab.size.width.as_f32(), 2.), "{tab:?}");
+        assert!(
+            near(tab.center().y.as_f32(), row.center().y.as_f32()),
+            "tab {tab:?}, row {row:?}"
+        );
+        assert!(tab.origin.x >= row.right());
+
+        // The rail marks its session tile the same way, on its own edge.
+        window.click("sidebar-divider", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let tab = window.find("session-tab").bounds();
+        assert!(near(tab.origin.x.as_f32(), 56. - 1.2), "{tab:?}");
+        assert!(near(tab.center().y.as_f32(), 253.), "{tab:?}");
+
+        window.click("rail-expand", cx);
+        window.render_frame(cx);
+        assert!(near(
+            window.find("session-tab").bounds().origin.y.as_f32(),
+            280.5
+        ));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_rail_follows_the_measured_layout(cx: &mut TestAppContext) {
+    let (window, _shell) = support::open_shell(cx, DESKTOP);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("sidebar-divider", cx);
+        // Where each part of the rail sits: top, height, left and width. The
+        // numbers are read off the reference screenshot, which is at 70%. Every
+        // tile is 40 points wide and centred in the rail, inside its border.
+        let tile = |window: &mut Window, id: &'static str, top: f32, height: f32| {
+            let frame = frame_of(window, id);
+            assert_eq!((frame.0, frame.1, frame.3), (top, height, 40.), "{id}");
+            assert!(near(frame.2, 8.), "{id}: {frame:?}");
+        };
+        let mark = frame_of(window, "rail-mark");
+        assert_eq!((mark.0, mark.1, mark.3), (41., 56., 56.));
+        assert!(near(mark.2, 0.));
+        tile(window, "rail-dashboard", 100., 32.);
+        tile(window, "rail-mission-control", 132., 40.);
+        tile(window, "rail-new-session", 180., 34.);
+        // A session's row is as wide as the rail; its tile sits centred in it.
+        let row = frame_of(window, ElementId::NamedInteger("rail-session".into(), 0));
+        assert_eq!((row.0, row.1, row.3), (233., 40., 56.));
+        assert!(near(row.2, 0.));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_project_without_sessions_is_not_marked_on_the_divider(cx: &mut TestAppContext) {
+    let (window, _shell) =
+        support::open_shell_with(cx, DESKTOP, support::project_without_sessions());
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("session-tab").is_none());
     })
     .unwrap();
 }

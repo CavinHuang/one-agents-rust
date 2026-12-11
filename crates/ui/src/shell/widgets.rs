@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, Div, FontWeight, Hsla, Path, PathBuilder, Pixels, Point, Styled, canvas, div, point,
-    prelude::*, px,
+    prelude::*, px, white,
 };
 
 use crate::{
@@ -26,10 +26,16 @@ pub(super) fn label(text: &str, size: f32, weight: FontWeight, color: Hsla) -> D
 
 /// One line of text in the monospace font.
 pub(super) fn mono(text: &str, size: f32, color: Hsla, cx: &App) -> Div {
+    mono_weight(text, size, FontWeight::NORMAL, color, cx)
+}
+
+/// One line of text in the monospace font, in the given weight.
+pub(super) fn mono_weight(text: &str, size: f32, weight: FontWeight, color: Hsla, cx: &App) -> Div {
     div()
         .font_family(cx.theme().mono_font_family.clone())
         .text_size(px(size))
         .line_height(px(size * 1.35))
+        .font_weight(weight)
         .text_color(color)
         .child(text.to_string())
 }
@@ -70,21 +76,99 @@ pub(super) fn lamp(status: SessionStatus, size: f32, cx: &App) -> Div {
         .bg(lamp_color(status, cx))
 }
 
-/// The agent's tile: its initial on a tinted square.
-pub(super) fn agent_tile(agent: &Agent, size: f32) -> Div {
+/// The agent's initial, in the agent's color.
+pub(super) fn agent_initial(agent: &Agent, size: f32) -> Div {
+    div()
+        .text_size(px(size))
+        .line_height(px(size * 1.2))
+        .child(agent.name.chars().next().unwrap_or('?').to_string())
+}
+
+/// The agent's tile: a framed square with the agent's initial, standing a
+/// little lighter than the card it sits on.
+pub(super) fn agent_tile(agent: &Agent, size: f32, cx: &App) -> Div {
     div()
         .size(px(size))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(size * 0.28))
-        .bg(agent.tint.opacity(0.22))
-        .text_size(px(size * 0.56))
-        .line_height(px(size * 0.6))
+        .rounded(px(size * 0.29))
+        .border_1()
+        .border_color(shell_colors(cx).agent_tile_border)
+        .bg(white().opacity(0.04))
         .font_weight(FontWeight::BOLD)
         .text_color(agent.tint)
-        .child(agent.name.chars().next().unwrap_or('?').to_string())
+        .child(agent_initial(agent, size * 0.5))
+}
+
+/// A plus sign drawn as two hairlines: too fine for an icon at this size.
+pub(super) fn plus(size: f32, color: Hsla) -> Div {
+    let middle = px(size / 2. - 0.5);
+    div()
+        .size(px(size))
+        .flex_shrink_0()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .top(middle)
+                .left_0()
+                .w_full()
+                .h(px(1.))
+                .bg(color),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(middle)
+                .top_0()
+                .h_full()
+                .w(px(1.))
+                .bg(color),
+        )
+}
+
+/// The button that marks a project as the current one: a ring with a dot.
+pub(super) fn target_button(cx: &App) -> Div {
+    let colors = shell_colors(cx);
+    div()
+        .size(px(22.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(colors.target_border)
+        .bg(colors.target_fill)
+        .child(
+            div()
+                .size(px(9.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(colors.target_ring)
+                .child(div().size(px(4.)).rounded_full().bg(colors.target_dot)),
+        )
+}
+
+/// A key cap, as in the shortcut hint beside a project's files.
+pub(super) fn key_cap(text: &str, cx: &App) -> Div {
+    let colors = shell_colors(cx);
+    div()
+        .h(px(18.))
+        .px(px(6.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .rounded(px(2.))
+        .border_1()
+        .border_color(colors.kbd_border)
+        .bg(colors.kbd_fill)
+        .child(mono(text, 11., colors.kbd_text, cx))
 }
 
 /// A ring filled to `progress`, stroked as a polyline so it needs no image.

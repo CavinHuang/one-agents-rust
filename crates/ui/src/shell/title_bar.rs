@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Height of the title bar, in points.
-const HEIGHT: f32 = 40.;
+pub(super) const HEIGHT: f32 = 40.;
 /// Space kept for the traffic lights before the first control.
 const LEFT_PADDING: f32 = 76.;
 /// Space between the last control and the window edge.
@@ -147,7 +147,7 @@ fn session_group(session: &Session, quota: &Quota, cx: &App) -> impl IntoElement
                 ))
                 .child(lamp(session.status, 6., cx))
                 .child(div().w(px(12.)))
-                .child(widgets::agent_tile(&session.agent, 16.))
+                .child(widgets::agent_tile(&session.agent, 16., cx))
                 .child(div().w(px(4.)))
                 .child(label(
                     &session.agent.name,

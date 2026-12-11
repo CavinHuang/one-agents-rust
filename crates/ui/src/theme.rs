@@ -51,14 +51,56 @@ pub struct ShellColors {
     pub quota_pill_bottom: Hsla,
     /// Border of the agent and quota capsule in the title bar.
     pub pill_border: Hsla,
-    /// The project that holds the focused session.
+    /// The project that holds the focused session: the bottom of its header's gradient.
     pub project_selected: Hsla,
+    /// The top of the selected project's header gradient.
+    pub project_selected_top: Hsla,
+    /// The body of the selected project, around its session cards.
+    pub project_group: Hsla,
     /// Border of the selected project.
     pub project_selected_border: Hsla,
-    /// The files row of the selected project.
-    pub project_files: Hsla,
+    /// The top of the selected project's files row.
+    pub project_files_top: Hsla,
+    /// The bottom of the same gradient.
+    pub project_files_bottom: Hsla,
     /// The line between a project's header and its files row.
     pub card_divider: Hsla,
+    /// The line under the selected project's files row.
+    pub files_row_border: Hsla,
+    /// The frame of an agent's tile.
+    pub agent_tile_border: Hsla,
+    /// The button that marks a project as the current one: its frame, fill,
+    /// the ring inside it and the dot in the ring.
+    pub target_border: Hsla,
+    pub target_fill: Hsla,
+    pub target_ring: Hsla,
+    pub target_dot: Hsla,
+    /// A key cap: its frame, fill and text.
+    pub kbd_border: Hsla,
+    pub kbd_fill: Hsla,
+    pub kbd_text: Hsla,
+    /// The small icon at the end of a project's header.
+    pub unfold_icon: Hsla,
+    /// A destination tile in the compact rail: its fill and frame.
+    pub rail_tile: Hsla,
+    pub rail_tile_border: Hsla,
+    /// The handle that marks the focused session's row on the divider.
+    pub session_tab: Hsla,
+    /// The button that starts a session: its frame and fill.
+    pub new_session_border: Hsla,
+    pub new_session_fill: Hsla,
+    /// The upper band of the identity block.
+    pub identity_top: Hsla,
+    /// The lower band of the identity block, above the sidebar's own color.
+    pub identity_band: Hsla,
+    /// The glow behind the product's name, drawn over `identity_top` at low alpha.
+    pub identity_glow: Hsla,
+    /// The arc drawn under the product's slogan.
+    pub identity_arc: Hsla,
+    /// The short lines on both sides of the slogan.
+    pub identity_dash: Hsla,
+    /// The product's name.
+    pub identity_name: Hsla,
 }
 
 struct Palette(&'static ShellColors);

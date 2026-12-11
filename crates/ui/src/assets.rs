@@ -6,13 +6,12 @@ icon_assets!(
     ShellIcons,
     [
         Command,
-        UnfoldVertical,
         Grid2x2,
         Layers,
         RotateCcwClock,
         SlidersHorizontal,
-        Sparkles,
-        Target
+        SlidersVertical,
+        Sparkles
     ]
 );
 
