@@ -1,0 +1,78 @@
+mod support;
+
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{AppContext as _, AssetSource as _, Size, TestAppContext, WindowBounds, px, size};
+use onerust_ui::{assets, run, theme};
+
+#[gpui_kit::test]
+fn the_main_window_starts_useful_and_never_shrinks_below_the_minimum(cx: &mut TestAppContext) {
+    support::init(cx);
+    let options = cx.update(|cx| run::main_window_options(cx));
+
+    let Some(WindowBounds::Windowed(bounds)) = options.window_bounds else {
+        panic!("the window starts windowed");
+    };
+    assert_eq!(bounds.size, size(px(1280.), px(720.)));
+    assert_eq!(options.window_min_size, Some(size(px(960.), px(600.))));
+}
+
+#[gpui_kit::test]
+fn the_boot_view_fills_its_window(cx: &mut TestAppContext) {
+    let window = support::open_boot(cx, support::DESKTOP);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let boot: Size<_> = window.find("boot").bounds().size;
+        assert_eq!(boot, size(px(1826.), px(1009.)));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_dark_theme_is_active_after_init(cx: &mut TestAppContext) {
+    support::init(cx);
+
+    cx.update(|cx| {
+        use gpui_kit::component::{ActiveTheme as _, ThemeMode};
+        assert_eq!(cx.theme().mode, ThemeMode::Dark);
+        assert_eq!(cx.theme().background, gpui_kit::rgb(0x282a36).into());
+        assert_eq!(cx.theme().sidebar, gpui_kit::rgb(0x252732).into());
+        assert_eq!(cx.theme().green, gpui_kit::rgb(0x50fa7b).into());
+        assert_eq!(theme::shell_colors(cx).dock, gpui_kit::rgb(0x262833).into());
+    });
+}
+
+#[test]
+fn the_theme_file_is_valid() {
+    let value: serde_json::Value = serde_json::from_str(theme::DARK_THEME).unwrap();
+    assert_eq!(value["themes"][0]["name"], "OneRust Dark");
+    assert_eq!(value["shell"]["lamp_ready"], "#50fa7b");
+}
+
+#[test]
+fn every_icon_the_shell_uses_is_bundled() {
+    for path in [
+        "icons/panel-left.svg",
+        "icons/grid-2x2.svg",
+        "icons/layers.svg",
+        "icons/chevron-down.svg",
+        "icons/chevron-right.svg",
+        "icons/folder.svg",
+        "icons/target.svg",
+        "icons/unfold-vertical.svg",
+        "icons/plus.svg",
+        "icons/sparkles.svg",
+        "icons/close.svg",
+        "icons/command.svg",
+        "icons/sliders-horizontal.svg",
+        "icons/rotate-ccw-clock.svg",
+        "icons/refresh-cw.svg",
+    ] {
+        let bytes = assets::AppAssets
+            .load(path)
+            .expect("the asset source is readable")
+            .unwrap_or_else(|| panic!("{path} is bundled"));
+        assert!(bytes.len() > 100, "{path} has content");
+    }
+    assert!(assets::AppAssets.load("icons/not-an-icon.svg").is_err());
+}

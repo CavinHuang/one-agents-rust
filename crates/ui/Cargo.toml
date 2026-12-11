@@ -1,0 +1,18 @@
+[package]
+name = "onerust-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "OneRust's desktop interface: workspace, dashboard, settings and onboarding."
+
+[[bin]]
+name = "onerust"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
