@@ -1,6 +1,7 @@
 //! The application shell: a title bar on top, the sidebar and the main pane below.
 use std::{cell::Cell, rc::Rc};
 
+pub mod backdrop;
 pub mod dock;
 pub mod splitter;
 
@@ -12,13 +13,17 @@ mod widgets;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render, Styled, TestSupportExt as _, Window, canvas, div, prelude::*, px,
+    MouseUpEvent, Pixels, Render, Styled, TestSupportExt as _, Window, WindowVisibility, canvas,
+    div, prelude::*, px,
 };
 use rust_i18n::t;
 
 use crate::{perf, placeholder::Snapshot};
 
+pub use backdrop::Preset;
 pub use splitter::{Density, DragHint, SidebarLayout, SidebarMode, SidebarWidth};
+
+use backdrop::Backdrop;
 
 /// The screen shown in the main pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +49,8 @@ pub struct AppShell {
     /// Where the focused session's row was last painted. The sidebar reports
     /// it while painting, so the shell knows it one frame later.
     session_row: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The scene drawn over everything.
+    backdrop: Backdrop,
     data: Snapshot,
 }
 
@@ -69,6 +76,7 @@ impl AppShell {
             sidebar: SidebarLayout::DEFAULT,
             press: None,
             session_row: Rc::default(),
+            backdrop: Backdrop::default(),
             data,
         }
     }
@@ -83,6 +91,14 @@ impl AppShell {
 
     pub fn data(&self) -> &Snapshot {
         &self.data
+    }
+
+    pub fn backdrop(&self) -> &Backdrop {
+        &self.backdrop
+    }
+
+    pub fn backdrop_mut(&mut self) -> &mut Backdrop {
+        &mut self.backdrop
     }
 
     fn session_row(&self) -> &Rc<Cell<Option<Bounds<Pixels>>>> {
@@ -184,8 +200,23 @@ impl Render for AppShell {
         let session_tab = (mode != SidebarMode::Hidden)
             .then(|| sidebar::session_tab(self.session_row.get(), sidebar_width, cx))
             .flatten();
+        // The scene goes over everything in the flow of the window; popovers
+        // are drawn after it. It only moves while the window is on screen and
+        // active.
+        let watched = window.visibility() == WindowVisibility::Visible && window.is_window_active();
+        let now = cx.background_executor().now();
+        let backdrop = self.backdrop.render(
+            if mode == SidebarMode::Hidden {
+                0.
+            } else {
+                sidebar_width
+            },
+            now,
+            watched,
+            cx,
+        );
 
-        div()
+        let shell = div()
             .id("shell")
             .test_support()
             .size_full()
@@ -213,6 +244,10 @@ impl Render for AppShell {
                         body.child(snap_badge(hint, sidebar_width, cx))
                     }),
             )
+            .children(backdrop);
+        self.backdrop.schedule(now, watched, window, cx);
+
+        shell
     }
 }
 

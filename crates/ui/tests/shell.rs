@@ -1,8 +1,13 @@
 mod support;
 
+use std::{cell::Cell, rc::Rc, time::Duration};
+
 use gpui_kit::test::{TestEventExt as _, TestWindowExt};
-use gpui_kit::{App, AppContext as _, ElementId, MouseButton, TestAppContext, Window, point, px};
-use onerust_ui::shell::{Route, SidebarMode, SidebarWidth};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, ElementId, Entity, MouseButton, TestAppContext, Window,
+    point, px,
+};
+use onerust_ui::shell::{AppShell, Preset, Route, SidebarMode, SidebarWidth};
 
 use support::{DESKTOP, MINIMUM};
 
@@ -531,4 +536,160 @@ fn the_rail_grows_back_to_the_width_it_had(cx: &mut TestAppContext) {
         assert!(near(width_of(window, cx, "sidebar"), 500.));
     })
     .unwrap();
+}
+
+/// Draw a frame of the window, and deliver what drawing it asked for.
+fn settle(cx: &mut TestAppContext, window: impl Into<AnyWindowHandle>) {
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// Make the window the active one, as when the user clicks on it.
+fn activate(cx: &mut TestAppContext, window: impl Into<AnyWindowHandle>) {
+    cx.update_window(window.into(), |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// Let `milliseconds` of the test clock pass, and run what they wake up.
+fn pass(cx: &mut TestAppContext, milliseconds: u64) {
+    cx.executor()
+        .advance_clock(Duration::from_millis(milliseconds));
+    cx.run_until_parked();
+}
+
+/// Counts the redraws the shell asks for from now on.
+fn count_redraws(cx: &mut TestAppContext, shell: &Entity<AppShell>) -> Rc<Cell<usize>> {
+    let asked = Rc::new(Cell::new(0));
+    let counting = asked.clone();
+    cx.update(|cx| cx.observe(shell, move |_, _| counting.set(counting.get() + 1)))
+        .detach();
+    asked
+}
+
+#[gpui_kit::test]
+fn the_backdrop_covers_the_window(cx: &mut TestAppContext) {
+    let (window, _shell) = support::open_shell(cx, DESKTOP);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("backdrop").bounds(), window.bounds());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_moving_backdrop_asks_for_its_next_frame_when_it_is_due(cx: &mut TestAppContext) {
+    let (window, shell) = support::open_shell(cx, DESKTOP);
+    let asked = count_redraws(cx, &shell);
+    settle(cx, window);
+    asked.set(0);
+
+    // A window that is not the active one holds still: nobody is watching.
+    pass(cx, 200);
+    assert_eq!(asked.get(), 0);
+
+    // Click into it, and the rain moves.
+    activate(cx, window);
+    settle(cx, window);
+    asked.set(0);
+
+    // Half a frame of the rain later, nothing has been asked for.
+    pass(cx, 16);
+    assert_eq!(asked.get(), 0);
+
+    // A frame of the rain is a thirtieth of a second.
+    pass(cx, 18);
+    assert_eq!(asked.get(), 1);
+    settle(cx, window);
+    let elapsed = shell.read_with(cx, |shell, _| shell.backdrop().elapsed());
+    assert!((elapsed - 0.034).abs() < 0.002, "{elapsed}");
+    // Drawing that frame asked for nothing more until the next one is due.
+    assert_eq!(asked.get(), 1);
+}
+
+#[gpui_kit::test]
+fn a_frozen_or_still_backdrop_asks_for_no_frame(cx: &mut TestAppContext) {
+    let (window, shell) = support::open_shell(cx, DESKTOP);
+    let asked = count_redraws(cx, &shell);
+    activate(cx, window);
+    let elapsed =
+        |cx: &mut TestAppContext| shell.read_with(cx, |shell, _| shell.backdrop().elapsed());
+
+    // Frozen: the scene keeps the frame it has.
+    shell.update(cx, |shell, _| shell.backdrop_mut().set_eco(true));
+    settle(cx, window);
+    asked.set(0);
+    let frozen = elapsed(cx);
+    pass(cx, 2_000);
+    assert_eq!(asked.get(), 0);
+    settle(cx, window);
+    assert_eq!(elapsed(cx), frozen);
+
+    // Let go, it moves again.
+    shell.update(cx, |shell, _| shell.backdrop_mut().set_eco(false));
+    settle(cx, window);
+    asked.set(0);
+    pass(cx, 40);
+    assert_eq!(asked.get(), 1);
+
+    // A plain surface has nothing to move.
+    shell.update(cx, |shell, _| shell.backdrop_mut().set_preset(Preset::Off));
+    settle(cx, window);
+    asked.set(0);
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(window.try_find("backdrop").is_none());
+    })
+    .unwrap();
+    pass(cx, 2_000);
+    assert_eq!(asked.get(), 0);
+
+    // Nor does anything move while the system asks for less motion.
+    shell.update(cx, |shell, _| {
+        shell.backdrop_mut().set_preset(Preset::Rainy)
+    });
+    cx.update(|cx| cx.set_reduce_motion(true));
+    settle(cx, window);
+    asked.set(0);
+    let still = elapsed(cx);
+    pass(cx, 2_000);
+    assert_eq!(asked.get(), 0);
+    settle(cx, window);
+    assert_eq!(elapsed(cx), still);
+
+    // Another window comes to the front: this one holds still again.
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let (other, _other) = support::open_shell(cx, MINIMUM);
+    activate(cx, other);
+    settle(cx, other);
+    settle(cx, window);
+    asked.set(0);
+    pass(cx, 2_000);
+    assert_eq!(asked.get(), 0);
+}
+
+#[gpui_kit::test]
+fn the_star_field_moves_faster_while_a_meteor_is_in_it(cx: &mut TestAppContext) {
+    let (window, shell) = support::open_shell(cx, DESKTOP);
+    let asked = count_redraws(cx, &shell);
+    activate(cx, window);
+    shell.update(cx, |shell, _| {
+        shell.backdrop_mut().set_preset(Preset::Starfall)
+    });
+    settle(cx, window);
+
+    // Alone, the stars twinkle twelve times a second.
+    asked.set(0);
+    pass(cx, 40);
+    assert_eq!(asked.get(), 0);
+
+    // A finished agent sends meteors across, and the scene keeps up with them.
+    shell.update(cx, |shell, _| shell.backdrop().celebrate());
+    settle(cx, window);
+    asked.set(0);
+    pass(cx, 20);
+    assert_eq!(asked.get(), 0);
+    pass(cx, 20);
+    assert_eq!(asked.get(), 1);
 }

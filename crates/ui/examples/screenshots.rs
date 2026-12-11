@@ -6,15 +6,19 @@
 //!
 //! cargo run -p onerust-ui --example screenshots -- <output directory>
 
-use std::{path::Path, sync::Arc};
+use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
 
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, Pixels, Size, WindowBounds,
-    WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, HeadlessAppContext, Pixels, Size,
+    WindowBounds, WindowOptions, point, px, size,
 };
 
-use onerust_ui::{assets, shell::AppShell, theme};
+use onerust_ui::{
+    assets,
+    shell::{AppShell, Preset},
+    theme,
+};
 
 // These repeat the same-named constants in `crates/ui/tests/support/mod.rs`; an example cannot import the test support module, so they must change together.
 /// The window the reference screenshots were taken in.
@@ -31,7 +35,7 @@ fn main() {
         onerust_ui::set_locale(locale);
 
         let mut cx = context();
-        let window = open(&mut cx, DESKTOP);
+        let (window, _view) = open(&mut cx, DESKTOP);
         shot(&mut cx, window, dir, &format!("workspace-{locale}"));
         click(&mut cx, window, "nav-dashboard");
         shot(&mut cx, window, dir, &format!("dashboard-{locale}"));
@@ -41,9 +45,87 @@ fn main() {
         shot(&mut cx, window, dir, &format!("rail-{locale}"));
 
         let mut cx = context();
-        let window = open(&mut cx, MINIMUM);
+        let (window, _view) = open(&mut cx, MINIMUM);
         shot(&mut cx, window, dir, &format!("minimum-{locale}"));
+
+        // Offscreen nothing watches the window, so the scenes hold still. Each
+        // one is moved forward by hand before it is photographed.
+        for (preset, name, seconds) in [
+            (Preset::Fireflies, "fireflies", 3.),
+            (Preset::Bokeh, "bokeh", 3.),
+        ] {
+            let mut cx = context();
+            let (window, view) = open(&mut cx, DESKTOP);
+            edit(&mut cx, &view, |shell, _| {
+                shell.backdrop_mut().set_preset(preset)
+            });
+            draw(&mut cx, window);
+            edit(&mut cx, &view, |shell, _| {
+                shell.backdrop_mut().step(seconds)
+            });
+            shot(&mut cx, window, dir, &format!("backdrop-{name}-{locale}"));
+        }
+        // Meteors come when an agent finishes; lightning and the sweep of light
+        // come at random, so the first one is waited for.
+        for (name, preset, ahead, waiting) in [
+            ("starfall", Preset::Starfall, 0.35, None),
+            (
+                "lightning",
+                Preset::Rainy,
+                0.12,
+                Some(striking as fn(&AppShell) -> bool),
+            ),
+            ("sweep", Preset::Bokeh, 0.9, Some(sweeping)),
+        ] {
+            let mut cx = context();
+            let (window, view) = open(&mut cx, DESKTOP);
+            edit(&mut cx, &view, |shell, _| {
+                shell.backdrop_mut().set_preset(preset)
+            });
+            draw(&mut cx, window);
+            match waiting {
+                None => edit(&mut cx, &view, |shell, _| shell.backdrop().celebrate()),
+                Some(waiting) => {
+                    for _ in 0..600 {
+                        edit(&mut cx, &view, |shell, _| shell.backdrop_mut().step(0.1));
+                        if with(&cx, &view, waiting) {
+                            break;
+                        }
+                    }
+                }
+            }
+            edit(&mut cx, &view, |shell, _| shell.backdrop_mut().step(ahead));
+            shot(&mut cx, window, dir, &format!("backdrop-{name}-{locale}"));
+        }
     }
+}
+
+fn striking(shell: &AppShell) -> bool {
+    shell.backdrop().striking()
+}
+
+fn sweeping(shell: &AppShell) -> bool {
+    shell.backdrop().sweeping()
+}
+
+/// Change the shell through its view.
+fn edit(
+    cx: &mut HeadlessAppContext,
+    view: &Entity<AppShell>,
+    change: impl FnOnce(&mut AppShell, &mut Context<AppShell>),
+) {
+    cx.update(|cx| view.update(cx, change));
+}
+
+/// Read the shell through its view.
+fn with(cx: &HeadlessAppContext, view: &Entity<AppShell>, read: fn(&AppShell) -> bool) -> bool {
+    view.read_with(cx, |shell, _| read(shell))
+}
+
+/// Draw one frame of the window.
+fn draw(cx: &mut HeadlessAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .expect("the window is open");
 }
 
 /// An application set up the way [`onerust_ui::run`] sets it up, with a
@@ -62,8 +144,13 @@ fn context() -> HeadlessAppContext {
 }
 
 /// Open an invisible window of the given size showing a shell.
-fn open(cx: &mut HeadlessAppContext, window_size: Size<Pixels>) -> AnyWindowHandle {
+fn open(
+    cx: &mut HeadlessAppContext,
+    window_size: Size<Pixels>,
+) -> (AnyWindowHandle, Entity<AppShell>) {
+    let view = Rc::new(RefCell::new(None));
     let opening = cx.update(|cx| {
+        let view = view.clone();
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -75,11 +162,20 @@ fn open(cx: &mut HeadlessAppContext, window_size: Size<Pixels>) -> AnyWindowHand
                 ..Default::default()
             },
             cx,
-            |_, cx| cx.new(AppShell::new),
+            move |_, cx| {
+                let shell = cx.new(AppShell::new);
+                *view.borrow_mut() = Some(shell.clone());
+                shell
+            },
         )
     });
     cx.run_until_parked();
-    ready(opening).expect("the window opens").0
+    (
+        ready(opening).expect("the window opens").0,
+        view.borrow_mut()
+            .take()
+            .expect("the window ran its builder"),
+    )
 }
 
 /// The output of a task the executor has already run to completion.
