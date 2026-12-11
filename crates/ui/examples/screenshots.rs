@@ -37,6 +37,14 @@ fn main() {
         let mut cx = context();
         let (window, _view) = open(&mut cx, DESKTOP);
         shot(&mut cx, window, dir, &format!("workspace-{locale}"));
+        // The same frame without the backdrop, for measuring colors on.
+        edit(&mut cx, &_view, |shell, _| {
+            shell.backdrop_mut().set_preset(Preset::Off)
+        });
+        shot(&mut cx, window, dir, &format!("workspace-still-{locale}"));
+        edit(&mut cx, &_view, |shell, _| {
+            shell.backdrop_mut().set_preset(Preset::Rainy)
+        });
         click(&mut cx, window, "nav-dashboard");
         shot(&mut cx, window, dir, &format!("dashboard-{locale}"));
         click(&mut cx, window, "nav-mission-control");

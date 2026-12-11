@@ -4,12 +4,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::{ActiveTheme, TitleBar};
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, Styled, TestSupportExt as _, div, linear_color_stop,
-    linear_gradient, prelude::*, px,
+    AnyElement, App, Context, Div, FontWeight, Hsla, Styled, TestSupportExt as _, div,
+    linear_color_stop, linear_gradient, prelude::*, px,
 };
 use rust_i18n::t;
 
-use super::widgets::{self, icon, label, lamp, mono, ring, sparkline, status_text};
+use super::widgets::{
+    self, agent_mark, icon, label, lamp, mono_weight, panel_icon, ring, sparkline, status_text,
+};
 use super::{AppShell, Route};
 use crate::{
     placeholder::{Quota, Session, SessionStatus, SystemLoad},
@@ -22,8 +24,19 @@ pub(super) const HEIGHT: f32 = 40.;
 const LEFT_PADDING: f32 = 76.;
 /// Space between the last control and the window edge.
 const RIGHT_PADDING: f32 = 18.;
-/// Width of each half of the agent and quota capsule.
-const CAPSULE_HALF: f32 = 126.;
+/// The least width of the part of the capsule that names the agent. The quota
+/// takes as much beside it, less the line between the two.
+const AGENT_LEAST: f32 = 125.;
+/// How strongly the capsule's border takes the color of a session that needs
+/// the user.
+const ATTENTION: f32 = 0.57;
+/// The line along the top of the capsule is two highlights that fade from the
+/// middle: a cool one and a shorter warm one over it, each with its strength
+/// and its reach, as a share of half the capsule.
+const SHEEN_COOL: f32 = 0.4;
+const SHEEN_COOL_REACH: f32 = 110. / 127.;
+const SHEEN_WARM: f32 = 0.14;
+const SHEEN_WARM_REACH: f32 = 70. / 127.;
 
 pub(super) fn render(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
     div()
@@ -35,6 +48,7 @@ pub(super) fn render(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoEleme
                 .pl(px(LEFT_PADDING))
                 .pr(px(RIGHT_PADDING))
                 .bg(cx.theme().background)
+                .border_color(shell_colors(cx).title_border)
                 .child(left(shell, cx))
                 .child(right(shell, cx)),
         )
@@ -43,6 +57,7 @@ pub(super) fn render(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoEleme
 
 fn left(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
     let theme = cx.theme();
+    let colors = shell_colors(cx);
     let on_dashboard = shell.route() == Route::Dashboard;
     let tooltip = if shell.sidebar().mode == super::SidebarMode::Hidden {
         t!("sidebar.show")
@@ -54,11 +69,13 @@ fn left(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(20.))
+        .gap(px(18.75))
         .child(
             Button::new("sidebar-toggle")
                 .ghost()
-                .icon(IconName::PanelLeft)
+                .ml(px(-1.))
+                .mt(px(1.))
+                .child(panel_icon(colors.toggle_icon))
                 .tooltip(tooltip.to_string())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
         )
@@ -73,12 +90,12 @@ fn left(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                 } else {
                     theme.mono_font_family.clone()
                 })
-                .text_size(px(13.))
-                .line_height(px(18.))
+                .text_size(px(11.))
+                .line_height(px(15.))
                 .text_color(if on_dashboard {
                     theme.foreground
                 } else {
-                    theme.green
+                    colors.project_tag
                 })
                 .child(text)
         }))
@@ -119,77 +136,187 @@ fn center(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
         .children(group)
 }
 
-/// The focused agent and its quota, as one capsule of two equal halves.
+/// The focused agent and its quota in one capsule. A session that needs the
+/// user names its state instead of its quota, in the color of that state.
 fn session_group(session: &Session, quota: &Quota, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let colors = shell_colors(cx);
+    let state = widgets::lamp_color(session.status, cx);
+    let attention = matches!(
+        session.status,
+        SessionStatus::Waiting | SessionStatus::Stopped
+    );
+    let (border_top, border_bottom) = if attention {
+        (state.opacity(ATTENTION + 0.004), state.opacity(ATTENTION))
+    } else {
+        (colors.pill_border_top, colors.pill_border_bottom)
+    };
+    // What the capsule calls the session: the agent, and its state when the
+    // state is what matters.
+    let state_text = status_text(session.status);
+    let name = if attention {
+        format!("{} · {}", session.agent.name, state_text)
+    } else {
+        session.agent.name.clone()
+    };
+    // The line between the agent and its quota.
+    let split = div()
+        .w(px(1.))
+        .h_full()
+        .bg(vertical(colors.pill_split_top, colors.pill_split_bottom));
     div()
         .id("title-session-group")
         .test_support()
         .flex()
-        .items_center()
         .h(px(28.))
         .rounded_full()
-        .overflow_hidden()
-        .border_1()
-        .border_color(colors.pill_border)
+        .p(px(1.))
+        .bg(vertical(border_top, border_bottom))
         .child(
             div()
-                .w(px(CAPSULE_HALF))
-                .h_full()
+                .relative()
                 .flex()
-                .items_center()
-                .pl(px(14.))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(colors.agent_pill_top, 0.),
-                    linear_color_stop(colors.agent_pill_bottom, 1.),
+                .h_full()
+                .rounded_full()
+                .overflow_hidden()
+                .bg(vertical(colors.pill_top, colors.pill_bottom))
+                .child(
+                    div()
+                        .id("title-agent")
+                        .test_support()
+                        .aria_label(name.clone())
+                        .flex()
+                        .items_center()
+                        .h_full()
+                        .min_w(px(AGENT_LEAST))
+                        .pl(px(14.))
+                        .pr(px(9.5))
+                        // The agent's color is strongest at the left end.
+                        .bg(horizontal(
+                            session.agent.glow.opacity(0.3),
+                            session.agent.glow.opacity(0.055),
+                        ))
+                        .child(lamp(session.status, 6., cx))
+                        .child(div().w(px(9.)))
+                        .child(agent_mark(&session.agent, 16.5))
+                        .child(div().w(px(4.)))
+                        .child(label(
+                            &session.agent.name,
+                            13.,
+                            FontWeight::MEDIUM,
+                            if attention { state } else { theme.foreground },
+                        ))
+                        .when(attention, |agent| {
+                            agent.child(label(
+                                &format!(" · {}", status_text(session.status)),
+                                13.,
+                                FontWeight::MEDIUM,
+                                state,
+                            ))
+                        }),
+                )
+                .when(!attention, move |inner| {
+                    inner
+                        .child(split)
+                        .child(quota_half(quota, cx).into_any_element())
+                })
+                // The line along the top, brightest in the middle.
+                .child(sheen(
+                    colors.pill_sheen_cool.opacity(SHEEN_COOL),
+                    SHEEN_COOL_REACH,
                 ))
-                .child(lamp(session.status, 6., cx))
-                .child(div().w(px(12.)))
-                .child(widgets::agent_tile(&session.agent, 16., cx))
-                .child(div().w(px(4.)))
-                .child(label(
-                    &session.agent.name,
-                    13.,
-                    FontWeight::SEMIBOLD,
-                    theme.foreground,
+                .child(sheen(
+                    colors.pill_sheen_warm.opacity(SHEEN_WARM),
+                    SHEEN_WARM_REACH,
                 )),
         )
-        .child(quota_pill(quota, cx))
 }
 
-fn quota_pill(quota: &Quota, cx: &App) -> impl IntoElement {
+/// The agent's quota: a ring, the window it is measured in, how much of it is
+/// used and when it resets.
+fn quota_half(quota: &Quota, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let colors = shell_colors(cx);
     div()
-        .w(px(CAPSULE_HALF))
-        .h_full()
+        .id("title-quota")
+        .test_support()
         .flex()
         .items_center()
-        .pl(px(12.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(colors.quota_pill_top, 0.),
-            linear_color_stop(colors.quota_pill_bottom, 1.),
-        ))
-        .child(ring(
+        .h_full()
+        .min_w(px(AGENT_LEAST + 1.))
+        .pl(px(11.))
+        .pr(px(18.))
+        .pt(px(1.))
+        .child(div().id("title-ring").test_support().child(ring(
             f32::from(quota.used_percent) / 100.,
             colors.lamp_waiting,
+            colors.ring_track,
             15.,
             2.,
-        ))
-        .child(div().w(px(7.)))
-        .child(mono(&quota.window, 10., theme.foreground, cx))
-        .child(div().w(px(5.)))
-        .child(mono(
-            &format!("{}%", quota.used_percent),
+        )))
+        .child(div().w(px(6.)))
+        .child(figure(
+            &quota.window,
             10.,
-            colors.lamp_waiting,
+            FontWeight::NORMAL,
+            theme.foreground,
             cx,
         ))
         .child(div().w(px(7.)))
-        .child(mono(&quota.resets_in, 10., theme.muted_foreground, cx))
+        .child(figure(
+            &format!("{}%", quota.used_percent),
+            11.,
+            FontWeight::BOLD,
+            colors.lamp_waiting,
+            cx,
+        ))
+        .child(div().w(px(5.)))
+        .child(figure(
+            &quota.resets_in,
+            10.,
+            FontWeight::NORMAL,
+            colors.quota_reset,
+            cx,
+        ))
+}
+
+/// A one-point line along the top of the capsule: transparent at both ends
+/// and `color` in the middle, fading out within `reach` of it on each side.
+fn sheen(color: Hsla, reach: f32) -> impl IntoElement {
+    let share = |weight: f32| px(weight * AGENT_LEAST);
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(1.))
+        .flex()
+        .child(div().flex_shrink_0().w(share(1. - reach)).h_full())
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .bg(horizontal(color.opacity(0.), color)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .bg(horizontal(color, color.opacity(0.))),
+        )
+        .child(div().flex_shrink_0().w(share(1. - reach)).h_full())
+}
+
+fn vertical(top: Hsla, bottom: Hsla) -> gpui_kit::Background {
+    linear_gradient(
+        180.,
+        linear_color_stop(top, 0.),
+        linear_color_stop(bottom, 1.),
+    )
+}
+
+fn horizontal(from: Hsla, to: Hsla) -> gpui_kit::Background {
+    linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.))
 }
 
 /// The focused session's status, for the overview that has no terminal.
@@ -216,7 +343,7 @@ fn status_pill(status: SessionStatus, cx: &App) -> impl IntoElement {
 }
 
 fn right(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
-    let theme = cx.theme();
+    let colors = shell_colors(cx);
     let on_dashboard = shell.route() == Route::Dashboard;
     div()
         .flex()
@@ -232,41 +359,85 @@ fn right(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
             bar.child(system_load(&shell.data().system, cx))
         })
         .when(shell.route() == Route::Workspace, |bar| {
-            bar.child(div().w(px(12.5)))
-                .child(div().w(px(1.)).h(px(14.)).bg(theme.border))
-                .child(div().w(px(12.)))
-                .child(icon(IconName::RotateCcwClock, 16., theme.muted_foreground))
+            bar.child(div().w(px(14.5)))
+                .child(
+                    div()
+                        .id("title-divider")
+                        .test_support()
+                        .mt(px(1.))
+                        .w(px(1.))
+                        .h(px(13.))
+                        .bg(colors.stat_divider),
+                )
+                .child(div().w(px(5.5)))
+                .child(
+                    Button::new("session-history")
+                        .ghost()
+                        .mt(px(1.))
+                        .child(icon(IconName::RotateCcwClock, 13., colors.history_icon))
+                        .mr(px(-6.5)),
+                )
         })
 }
 
 /// The processor's load with its recent history, then the memory in use.
 fn system_load(system: &SystemLoad, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
     let colors = shell_colors(cx);
     div()
         .id("title-system-load")
         .test_support()
         .flex()
         .items_center()
-        .child(mono("CPU", 12., theme.muted_foreground, cx))
-        .child(div().w(px(10.)))
-        .child(mono(
-            &format!("{}%", system.cpu_percent),
-            12.,
-            theme.accent,
+        .pt(px(1.))
+        .child(figure(
+            "CPU",
+            10.,
+            FontWeight::NORMAL,
+            colors.stat_label,
             cx,
         ))
-        .child(div().w(px(5.5)))
-        .child(sparkline(system.cpu_history.clone(), theme.accent))
-        .child(div().w(px(5.5)))
-        .child(mono("·", 12., theme.muted_foreground.opacity(0.5), cx))
-        .child(div().w(px(5.5)))
-        .child(mono("MEM", 12., theme.muted_foreground, cx))
-        .child(div().w(px(13.5)))
-        .child(mono(
+        .child(div().w(px(11.)))
+        .child(figure(
+            &format!("{}%", system.cpu_percent),
+            11.,
+            FontWeight::NORMAL,
+            colors.stat_cpu,
+            cx,
+        ))
+        .child(div().w(px(5.)))
+        .child(div().id("title-sparkline").test_support().child(sparkline(
+            system.cpu_history.clone(),
+            colors.spark_fill,
+            colors.stat_cpu,
+        )))
+        .child(div().w(px(7.5)))
+        .child(figure("·", 11., FontWeight::NORMAL, colors.stat_dot, cx))
+        .child(div().w(px(3.)))
+        .child(figure(
+            "MEM",
+            10.,
+            FontWeight::NORMAL,
+            colors.stat_label,
+            cx,
+        ))
+        .child(div().w(px(11.5)))
+        .child(figure(
             &format!("{:.1}G", system.memory_gb),
-            12.,
+            11.,
+            FontWeight::NORMAL,
             colors.memory,
             cx,
         ))
+}
+
+/// A figure in the title bar. They all share one line height, so figures of
+/// different sizes stand on the same line when they are centred together.
+fn figure(text: &str, size: f32, weight: FontWeight, color: Hsla, cx: &App) -> Div {
+    let line = px(14.);
+    if text.chars().all(char::is_uppercase) {
+        // The labels are words, so they take the interface font.
+        label(text, size, weight, color).line_height(line)
+    } else {
+        mono_weight(text, size, weight, color, cx).line_height(line)
+    }
 }

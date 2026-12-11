@@ -71,12 +71,90 @@ fn shell_places_the_title_bar_sidebar_and_main_pane(cx: &mut TestAppContext) {
         assert!(near(divider.size.width.as_f32(), 6.));
 
         // The agent and quota capsule is centred on the window, not on the
-        // space left between the side controls.
+        // space left between the side controls. Its width follows the agent's
+        // name, and never is less than the reference's.
         let capsule = window.find("title-session-group").bounds();
-        assert!(near(capsule.size.width.as_f32(), 254.));
+        assert!(capsule.size.width.as_f32() >= 253.5);
         assert!(near(capsule.size.height.as_f32(), 28.));
         assert!(near(capsule.center().x.as_f32(), 913.));
         assert!(near(capsule.center().y.as_f32(), 20.));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_title_bar_keeps_the_reference_measures(cx: &mut TestAppContext) {
+    let (window, _shell) = support::open_shell(cx, DESKTOP);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // Where the text is the same, the figures stand where they do in the
+        // reference. Text is wider in a test window than on screen, so the
+        // labels of the load are not measured here.
+        let agent = window.find("title-agent").bounds();
+        let quota = window.find("title-quota").bounds();
+        assert!(agent.size.width.as_f32() >= 124.5);
+        assert!(near(quota.size.width.as_f32(), 126.));
+        // The quota begins one point after the agent: the line between them.
+        assert!(near(
+            quota.origin.x.as_f32(),
+            (agent.origin.x + agent.size.width).as_f32() + 1.
+        ));
+        let ring = window.find("title-ring").bounds();
+        assert!(near(ring.origin.x.as_f32(), quota.origin.x.as_f32() + 11.));
+        assert!(near(ring.size.width.as_f32(), 15.));
+        assert!(near(ring.size.height.as_f32(), 15.));
+        // It sits half a point under the middle of the capsule, as in the reference.
+        let capsule = window.find("title-session-group").bounds();
+        assert!(near(ring.origin.y.as_f32(), capsule.origin.y.as_f32() + 7.));
+
+        let sparkline = window.find("title-sparkline").bounds();
+        assert!(near(sparkline.size.width.as_f32(), 22.));
+        assert!(near(sparkline.size.height.as_f32(), 11.));
+
+        let divider = window.find("title-divider").bounds();
+        assert!(near(divider.origin.x.as_f32(), 1779.));
+        assert!(near(divider.origin.y.as_f32(), 14.));
+        assert!(near(divider.size.height.as_f32(), 13.));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_session_that_waits_is_named_by_its_state_in_the_title_bar(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, _shell) = support::open_shell_with(cx, DESKTOP, support::waiting_workspace());
+
+    cx.update_window(window.into(), |_, window, cx| {
+        onerust_ui::set_locale("en");
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("title-agent").label(),
+            Some("Antigravity · Waiting for you")
+        );
+        // The quota steps aside for the state.
+        assert!(window.try_find("title-quota").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_project_without_a_session_says_how_to_start(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, _shell) =
+        support::open_shell_with(cx, DESKTOP, support::project_without_sessions());
+
+    cx.update_window(window.into(), |_, window, cx| {
+        onerust_ui::set_locale("en");
+        window.render_frame(cx);
+        assert!(window.try_find("workspace-placeholder").is_none());
+        assert!(window.find("ready-stage").visible());
+        assert_eq!(
+            window.find("change-folder").label(),
+            Some("Change project folder…")
+        );
+        // With no session to describe, the capsule is gone too.
+        assert!(window.try_find("title-session-group").is_none());
     })
     .unwrap();
 }
@@ -271,9 +349,11 @@ fn the_title_bar_follows_the_route(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         onerust_ui::set_locale("en");
         window.render_frame(cx);
-        // The workspace names its project and shows the machine's load.
+        // The workspace names its project, shows the machine's load and
+        // keeps the session's history within reach.
         assert_eq!(window.find("title-tab").label(), Some("[acme-api]"));
         assert!(window.find("title-system-load").visible());
+        assert!(window.find("session-history").visible());
         assert!(window.try_find("dashboard-refresh").is_none());
 
         // The dashboard has neither a session nor a load to show.
@@ -281,6 +361,7 @@ fn the_title_bar_follows_the_route(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(window.find("title-tab").label(), Some("Dashboard"));
         assert!(window.try_find("title-system-load").is_none());
+        assert!(window.try_find("session-history").is_none());
         assert!(window.find("dashboard-refresh").visible());
 
         window.click("nav-mission-control", cx);

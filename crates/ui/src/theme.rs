@@ -25,6 +25,12 @@ pub struct ShellColors {
     pub secondary_text: Hsla,
     /// The memory figure in the title bar.
     pub memory: Hsla,
+    /// The history button in the title bar.
+    pub history_icon: Hsla,
+    /// The switch that shows or hides the sidebar.
+    pub toggle_icon: Hsla,
+    /// The line under the title bar.
+    pub title_border: Hsla,
     /// Tint of the selected project and of the lines linking it to its sessions.
     pub project_tint: Hsla,
     /// The checklist capsule above the dock.
@@ -41,16 +47,37 @@ pub struct ShellColors {
     pub session_selected_bottom: Hsla,
     /// Border of the selected session card.
     pub session_selected_border: Hsla,
-    /// Top of the agent pill's gradient in the title bar.
-    pub agent_pill_top: Hsla,
-    /// Bottom of the agent pill's gradient in the title bar.
-    pub agent_pill_bottom: Hsla,
-    /// Top of the quota pill's gradient in the title bar.
-    pub quota_pill_top: Hsla,
-    /// Bottom of the quota pill's gradient in the title bar.
-    pub quota_pill_bottom: Hsla,
-    /// Border of the agent and quota capsule in the title bar.
-    pub pill_border: Hsla,
+    /// Top of the capsule's fill in the title bar.
+    pub pill_top: Hsla,
+    /// Bottom of the same fill.
+    pub pill_bottom: Hsla,
+    /// Top of the capsule's border.
+    pub pill_border_top: Hsla,
+    /// Bottom of the same border.
+    pub pill_border_bottom: Hsla,
+    /// Top of the line between the agent and its quota in the capsule.
+    pub pill_split_top: Hsla,
+    /// Bottom of the same line.
+    pub pill_split_bottom: Hsla,
+    /// The line along the top inside the capsule, brightest in the middle:
+    /// its cool reach and the shorter warm one over it.
+    pub pill_sheen_cool: Hsla,
+    pub pill_sheen_warm: Hsla,
+    /// The part of the quota ring that is not used yet.
+    pub ring_track: Hsla,
+    /// The time left until the quota resets, beside the ring.
+    pub quota_reset: Hsla,
+    /// The `CPU` and `MEM` labels in the title bar.
+    pub stat_label: Hsla,
+    /// The processor's load, and the line over its history.
+    pub stat_cpu: Hsla,
+    /// The area under the processor's history.
+    pub spark_fill: Hsla,
+    /// The dot between the two figures and the line before the history button.
+    pub stat_dot: Hsla,
+    pub stat_divider: Hsla,
+    /// The project's name in brackets at the left of the title bar.
+    pub project_tag: Hsla,
     /// The project that holds the focused session: the bottom of its header's gradient.
     pub project_selected: Hsla,
     /// The top of the selected project's header gradient.

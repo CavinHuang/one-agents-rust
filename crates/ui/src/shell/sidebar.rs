@@ -817,7 +817,7 @@ fn session_card(
                 .items_center()
                 .pl(px(30.))
                 .pr(px(9.))
-                .child(agent_tile(&session.agent, 24., cx))
+                .child(agent_tile(&session.agent, 26., cx))
                 .child(div().w(px(8.)))
                 .child(
                     div()

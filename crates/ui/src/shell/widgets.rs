@@ -5,8 +5,8 @@ use rust_i18n::t;
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Div, FontWeight, Hsla, Path, PathBuilder, Pixels, Point, Styled, canvas, div, point,
-    prelude::*, px, white,
+    App, Bounds, Div, FontWeight, Hsla, Path, PathBuilder, Pixels, Point, Styled, canvas, div,
+    fill, point, prelude::*, px, size, white,
 };
 
 use crate::{
@@ -84,8 +84,22 @@ pub(super) fn agent_initial(agent: &Agent, size: f32) -> Div {
         .child(agent.name.chars().next().unwrap_or('?').to_string())
 }
 
-/// The agent's tile: a framed square with the agent's initial, standing a
-/// little lighter than the card it sits on.
+/// An agent's mark: its initial in its own color, filling a square of `size`
+/// points.
+pub(super) fn agent_mark(agent: &Agent, size: f32) -> Div {
+    div()
+        .size(px(size))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_weight(FontWeight::BOLD)
+        .text_color(agent.tint)
+        .child(agent_initial(agent, size * 1.05))
+}
+
+/// The agent's tile: a framed square with the agent's mark, standing a little
+/// lighter than the card it sits on.
 pub(super) fn agent_tile(agent: &Agent, size: f32, cx: &App) -> Div {
     div()
         .size(px(size))
@@ -93,13 +107,33 @@ pub(super) fn agent_tile(agent: &Agent, size: f32, cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(size * 0.29))
+        .rounded(px(6.))
         .border_1()
         .border_color(shell_colors(cx).agent_tile_border)
         .bg(white().opacity(0.04))
-        .font_weight(FontWeight::BOLD)
-        .text_color(agent.tint)
-        .child(agent_initial(agent, size * 0.5))
+        .child(agent_mark(agent, size - 10.))
+}
+
+/// The switch that shows or hides the sidebar: a panel divided into a narrow
+/// left pane and a wide right one.
+pub(super) fn panel_icon(color: Hsla) -> impl IntoElement {
+    div()
+        .w(px(14.))
+        .h(px(12.))
+        .flex_shrink_0()
+        .relative()
+        .rounded(px(3.))
+        .border_2()
+        .border_color(color)
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(3.))
+                .w(px(2.))
+                .bg(color),
+        )
 }
 
 /// A plus sign drawn as two hairlines: too fine for an icon at this size.
@@ -171,14 +205,21 @@ pub(super) fn key_cap(text: &str, cx: &App) -> Div {
         .child(mono(text, 11., colors.kbd_text, cx))
 }
 
-/// A ring filled to `progress`, stroked as a polyline so it needs no image.
-pub(super) fn ring(progress: f32, color: Hsla, size: f32, width: f32) -> impl IntoElement {
+/// A ring filled to `progress`, clockwise from the top over its track. It is
+/// stroked as a polyline so it needs no image.
+pub(super) fn ring(
+    progress: f32,
+    color: Hsla,
+    track: Hsla,
+    size: f32,
+    width: f32,
+) -> impl IntoElement {
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, _| {
             let radius = bounds.size.width / 2. - px(width / 2.);
             let center = bounds.center();
-            window.paint_path(arc(center, radius, 0., 360., width), color.opacity(0.25));
+            window.paint_path(arc(center, radius, 0., 360., width), track);
             let swept = 360. * progress.clamp(0., 1.);
             window.paint_path(arc(center, radius, -90., -90. + swept, width), color);
         },
@@ -186,52 +227,55 @@ pub(super) fn ring(progress: f32, color: Hsla, size: f32, width: f32) -> impl In
     .size(px(size))
 }
 
-/// A sparkline of samples between 0 and 1, scaled to its tallest sample,
-/// with the area under the line shaded.
-pub(super) fn sparkline(history: Rc<[f32]>, color: Hsla) -> impl IntoElement {
+/// The processor's history as One draws it: one column per sample, a step
+/// high or low with a hairline on top, over a flat fill. The columns are a
+/// point wide, so the steps stay sharp on every display.
+pub(super) fn sparkline(history: Rc<[f32]>, area: Hsla, line: Hsla) -> impl IntoElement {
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, _| {
-            // With fewer than two samples there is no line to draw, and the
-            // spacing below would divide by zero.
+            // With fewer than two samples there is no step to draw.
             if history.len() < 2 {
                 return;
             }
-            let peak = history.iter().copied().fold(0.01, f32::max);
-            let step = bounds.size.width / (history.len() - 1) as f32;
-            let at = |index: usize| {
-                point(
-                    bounds.origin.x + step * index as f32,
-                    bounds.bottom() - bounds.size.height * (history[index] / peak) * 0.8,
-                )
-            };
-            let last = history.len() - 1;
-            let mut area = PathBuilder::fill();
-            area.move_to(at(0));
-            for index in 1..=last {
-                area.line_to(at(index));
-            }
-            area.line_to(point(at(last).x, bounds.bottom()));
-            area.line_to(point(at(0).x, bounds.bottom()));
-            area.close();
-            window.paint_path(
-                area.build().expect("a closed polyline is a valid path"),
-                color.opacity(0.25),
+            let columns = history.len().min(SPARK_COLUMNS);
+            let samples = &history[history.len() - columns..];
+            let peak = samples.iter().copied().fold(0.01, f32::max);
+            let row = |sample: f32| (SPARK_ROWS as f32 * (1. - sample / peak)).round();
+            // The columns are whole points, so the grid starts on one.
+            let origin = point(
+                px(bounds.origin.x.as_f32().round()),
+                px(bounds.origin.y.as_f32().round()),
             );
-            let mut line = PathBuilder::stroke(px(1.5));
-            for index in 0..=last {
-                if index == 0 {
-                    line.move_to(at(0));
+            for (index, &sample) in samples.iter().enumerate() {
+                let x = origin.x + px(index as f32);
+                let high = row(sample);
+                // A step down from the column before it is drawn inside this
+                // column too, as a hairline joining the two.
+                let above = if index > 0 {
+                    row(samples[index - 1]).min(high)
                 } else {
-                    line.line_to(at(index));
-                }
+                    high
+                };
+                // The part of this column between two rows, counted from the top.
+                let part = |from: f32, to: f32, color: Hsla| {
+                    fill(
+                        Bounds::new(point(x, origin.y + px(from)), size(px(1.), px(to - from))),
+                        color,
+                    )
+                };
+                window.paint_quad(part(high + 1., SPARK_ROWS as f32, area));
+                window.paint_quad(part(above, high + 1., line));
             }
-            window.paint_path(line.build().expect("a polyline is a valid path"), color);
         },
     )
-    .w(px(22.))
-    .h(px(14.))
+    .w(px(SPARK_COLUMNS as f32))
+    .h(px(SPARK_ROWS as f32))
 }
+
+/// The sparkline's size in points, which is also its grid of samples by rows.
+const SPARK_COLUMNS: usize = 22;
+const SPARK_ROWS: usize = 11;
 
 /// A circular arc as a stroked polyline, from `start` to `end` degrees.
 fn arc(center: Point<Pixels>, radius: Pixels, start: f32, end: f32, width: f32) -> Path {

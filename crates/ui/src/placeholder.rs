@@ -22,6 +22,8 @@ pub struct Agent {
     pub name: String,
     /// Color of the agent's tile.
     pub tint: Hsla,
+    /// The color the capsule in the title bar takes from the agent.
+    pub glow: Hsla,
 }
 
 /// One live terminal running an agent.
@@ -85,8 +87,9 @@ impl Snapshot {
                 sessions: vec![Session {
                     title: None,
                     agent: Agent {
-                        name: "Codex".into(),
-                        tint: rgb(0x8be9fd).into(),
+                        name: "Antigravity".into(),
+                        tint: rgb(0x1783ff).into(),
+                        glow: rgb(0x497d82).into(),
                     },
                     status: SessionStatus::Ready,
                     updated_hours_ago: 23,
