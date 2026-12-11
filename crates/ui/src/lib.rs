@@ -6,6 +6,7 @@
 pub mod assets;
 pub mod perf;
 pub mod run;
+pub mod shell;
 pub mod theme;
 
 pub use run::run;
