@@ -76,6 +76,31 @@ pub fn summarize(statuses: &[SessionStatus]) -> DockSummary {
         })
 }
 
+/// The session to go to next when the user is wanted: the first one after the
+/// focused session that waits for them, searching on past the end of the list
+/// and back to the start. The focused session itself when it is the only one
+/// that waits, and nothing when none does.
+pub fn next_waiting(data: &Snapshot) -> Option<(usize, usize)> {
+    let seats: Vec<(usize, usize)> = data
+        .projects
+        .iter()
+        .enumerate()
+        .flat_map(|(project, project_data)| {
+            (0..project_data.sessions.len()).map(move |index| (project, index))
+        })
+        .collect();
+    let here = seats.iter().position(|&seat| seat == data.focused);
+    let waiting = |seat: (usize, usize)| {
+        data.projects[seat.0].sessions[seat.1].status == SessionStatus::Waiting
+    };
+    // An invalid focus starts the search at the first session.
+    let after = here.map_or(0, |here| here + 1);
+    let count = seats.len();
+    (0..count)
+        .map(|step| seats[(after + step) % count])
+        .find(|seat| waiting(*seat))
+}
+
 /// The dock of the full sidebar: the summary and the buttons at the very
 /// bottom, `width` points wide.
 pub(super) fn render(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> impl IntoElement {
@@ -304,6 +329,8 @@ fn wash(color: Hsla, wash: Wash, width: f32) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::placeholder::{Agent, Project, Session};
+    use gpui_kit::rgb;
 
     #[test]
     fn no_sessions_counts_as_ready() {
@@ -371,5 +398,81 @@ mod tests {
         assert!(!DockSummary::Running(3).needs_user());
         assert!(!DockSummary::AllReady.needs_user());
         assert!(DockSummary::Waiting(2).needs_user());
+    }
+
+    #[test]
+    fn the_next_waiting_session_is_the_first_one_after_the_focus() {
+        let mut data = snapshot(vec![
+            ("A", SessionStatus::Waiting),
+            ("B", SessionStatus::Ready),
+            ("C", SessionStatus::Waiting),
+            ("D", SessionStatus::Ready),
+        ]);
+        data.focused = (0, 1);
+        // The third session sits in the second project.
+        assert_eq!(next_waiting(&data), Some((1, 0)));
+        data.focused = (1, 0);
+        assert_eq!(next_waiting(&data), Some((0, 0)));
+        // A focus that names no session starts from the first one.
+        data.focused = (7, 7);
+        assert_eq!(next_waiting(&data), Some((0, 0)));
+    }
+
+    #[test]
+    fn a_session_that_waits_alone_stays_where_it_is() {
+        let mut data = snapshot(vec![
+            ("A", SessionStatus::Ready),
+            ("B", SessionStatus::Waiting),
+            ("C", SessionStatus::Running),
+            ("D", SessionStatus::Stopped),
+        ]);
+        data.focused = (0, 1);
+        assert_eq!(next_waiting(&data), Some((0, 1)));
+        data.focused = (0, 0);
+        assert_eq!(next_waiting(&data), Some((0, 1)));
+    }
+
+    #[test]
+    fn nothing_is_next_when_nothing_waits() {
+        let mut data = snapshot(vec![
+            ("A", SessionStatus::Ready),
+            ("B", SessionStatus::Running),
+            ("C", SessionStatus::Stopped),
+            ("D", SessionStatus::Ready),
+        ]);
+        data.focused = (0, 0);
+        assert_eq!(next_waiting(&data), None);
+        data.projects.clear();
+        assert_eq!(next_waiting(&data), None);
+    }
+
+    /// Two projects with two sessions each, four statuses around the corners.
+    fn snapshot(statuses: Vec<(&str, SessionStatus)>) -> Snapshot {
+        let project = |name: &str, sessions: &[(&str, SessionStatus)]| Project {
+            name: name.into(),
+            tint: rgb(0xffffff).into(),
+            sessions: sessions
+                .iter()
+                .map(|(agent, status)| Session {
+                    title: None,
+                    agent: Agent {
+                        name: (*agent).into(),
+                        tint: rgb(0xffffff).into(),
+                        glow: rgb(0xffffff).into(),
+                        strip: rgb(0xffffff).into(),
+                    },
+                    status: *status,
+                    updated_hours_ago: 0,
+                })
+                .collect(),
+        };
+        Snapshot {
+            projects: vec![
+                project("one", &statuses[..2]),
+                project("two", &statuses[2..]),
+            ],
+            focused: (0, 0),
+            ..Snapshot::sample()
+        }
     }
 }

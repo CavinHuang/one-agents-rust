@@ -5,6 +5,8 @@ use gpui_kit::{AssetSource, Result, SharedString};
 icon_assets!(
     ShellIcons,
     [
+        Aperture,
+        CloudRain,
         Command,
         Grid2x2,
         Layers,

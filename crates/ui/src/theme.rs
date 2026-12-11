@@ -133,6 +133,33 @@ pub struct ShellColors {
     pub identity_dash: Hsla,
     /// The product's name.
     pub identity_name: Hsla,
+    /// The command palette: its fill, its frame and the line along the top,
+    /// which is brightest over the middle.
+    pub palette_fill: Hsla,
+    pub palette_border: Hsla,
+    pub palette_sheen: Hsla,
+    /// The key drawn in the palette's field.
+    pub palette_accent: Hsla,
+    /// The highlighted row: its fill and its frame.
+    pub palette_bar_fill: Hsla,
+    pub palette_bar_border: Hsla,
+    /// A command's name, and what it does beside it, on any row and on the
+    /// highlighted one.
+    pub palette_title: Hsla,
+    /// The muted text of the palette: what a command does beside its name,
+    /// the names of the groups, what the field says before anything is
+    /// typed in it and the hints under the list.
+    pub palette_muted: Hsla,
+    pub palette_bar_muted: Hsla,
+    /// The count of commands a query leaves: its frame and its figure.
+    pub palette_badge_border: Hsla,
+    pub palette_badge_text: Hsla,
+    /// A key cap in the palette: its frame, its fill and the key in it.
+    pub palette_cap_border: Hsla,
+    pub palette_cap_fill: Hsla,
+    pub palette_cap_text: Hsla,
+    /// The dots between the hints under the palette's list.
+    pub palette_dot: Hsla,
 }
 
 struct Palette(&'static ShellColors);

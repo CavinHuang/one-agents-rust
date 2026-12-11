@@ -22,11 +22,13 @@ pub fn lock_language() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Initialize the library and the theme exactly as the application does.
+/// Initialize the library, the theme and the shortcuts exactly as the
+/// application does.
 pub fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::init(cx);
+        onerust_ui::shell::init(cx);
     });
 }
 

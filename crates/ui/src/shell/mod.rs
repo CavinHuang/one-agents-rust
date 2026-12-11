@@ -4,6 +4,8 @@ use std::{cell::Cell, rc::Rc};
 pub mod backdrop;
 pub mod dock;
 pub mod edge_strips;
+pub mod palette;
+pub mod shortcuts;
 pub mod splitter;
 
 mod main_pane;
@@ -13,18 +15,31 @@ mod widgets;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, DispatchPhase, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Render, Styled, TestSupportExt as _, Window,
-    WindowVisibility, canvas, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Hsla, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Styled, Subscription,
+    TestSupportExt as _, Window, WindowVisibility, canvas, div, prelude::*, px,
 };
 use rust_i18n::t;
 
-use crate::{perf, placeholder::Snapshot, theme::shell_colors};
+use crate::{
+    perf,
+    placeholder::{Agent, Session, SessionStatus, Snapshot},
+    theme::shell_colors,
+};
 
 pub use backdrop::Preset;
+pub use palette::CommandId;
 pub use splitter::{Density, DragHint, SidebarLayout, SidebarMode, SidebarWidth};
 
 use backdrop::Backdrop;
+use palette::{Palette, PaletteEvent};
+use shortcuts::{NextWaiting, OpenDashboard, OpenOverview, StartShell, TogglePalette};
+
+/// Bind the shell's shortcuts. Call once, after the component library is
+/// initialized.
+pub fn init(cx: &mut App) {
+    shortcuts::init(cx);
+}
 
 /// The screen shown in the main pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +68,11 @@ pub struct AppShell {
     /// The scene drawn over everything.
     backdrop: Backdrop,
     data: Snapshot,
+    /// The command palette while it is open, and what it asks the shell for.
+    palette: Option<(Entity<Palette>, Subscription)>,
+    /// The shell's own focus, so that its shortcuts work while nothing in it
+    /// has the focus.
+    focus: FocusHandle,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -71,7 +91,7 @@ impl AppShell {
     }
 
     /// A shell showing the given data.
-    pub fn with_data(data: Snapshot, _cx: &mut Context<Self>) -> Self {
+    pub fn with_data(data: Snapshot, cx: &mut Context<Self>) -> Self {
         Self {
             route: Route::Workspace,
             sidebar: SidebarLayout::DEFAULT,
@@ -79,6 +99,8 @@ impl AppShell {
             session_row: Rc::default(),
             backdrop: Backdrop::default(),
             data,
+            palette: None,
+            focus: cx.focus_handle(),
         }
     }
 
@@ -102,6 +124,11 @@ impl AppShell {
         &mut self.backdrop
     }
 
+    /// The command palette, while it is open.
+    pub fn palette(&self) -> Option<&Entity<Palette>> {
+        self.palette.as_ref().map(|(palette, _)| palette)
+    }
+
     fn session_row(&self) -> &Rc<Cell<Option<Bounds<Pixels>>>> {
         &self.session_row
     }
@@ -109,6 +136,99 @@ impl AppShell {
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         self.route = route;
         cx.notify();
+    }
+
+    /// Bring the command palette up, or close it when it is up.
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        let palette = cx.new(|cx| Palette::new(palette::commands(self), window, cx));
+        let asks = cx.subscribe_in(&palette, window, |this, _, event, window, cx| {
+            this.palette_asked(event, window, cx)
+        });
+        self.palette = Some((palette, asks));
+        self.press = None;
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            // The palette's field had the focus. Give it back to the shell,
+            // or its shortcuts would stop working.
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn palette_asked(&mut self, event: &PaletteEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            // A command runs with the palette out of the way.
+            PaletteEvent::Run(id) => {
+                self.close_palette(window, cx);
+                self.run(*id, cx);
+            }
+            PaletteEvent::Close => self.close_palette(window, cx),
+        }
+    }
+
+    /// Do what a command of the palette says.
+    fn run(&mut self, id: CommandId, cx: &mut Context<Self>) {
+        match id {
+            CommandId::Agent(index) => {
+                if let Some(agent) = self.data.agents.get(index).cloned() {
+                    self.start_session(&agent, cx);
+                }
+            }
+            CommandId::Dashboard => self.navigate(Route::Dashboard, cx),
+            CommandId::Overview => self.navigate(Route::MissionControl, cx),
+            CommandId::ToggleSidebar => self.toggle_sidebar(cx),
+            CommandId::ToggleRail => self.toggle_rail(cx),
+            CommandId::NextWaiting => self.next_waiting(cx),
+            CommandId::Scene(preset) => {
+                self.backdrop.set_preset(preset);
+                cx.notify();
+            }
+            CommandId::Still(frozen) => {
+                self.backdrop.set_eco(frozen);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Start a session with `agent` in the focused project, and focus it.
+    fn start_session(&mut self, agent: &Agent, cx: &mut Context<Self>) {
+        let Some(project) = self.data.projects.len().checked_sub(1) else {
+            return;
+        };
+        let project = self.data.focused.0.min(project);
+        let sessions = &mut self.data.projects[project].sessions;
+        sessions.push(Session {
+            title: None,
+            agent: agent.clone(),
+            status: SessionStatus::Ready,
+            updated_hours_ago: 0,
+        });
+        self.data.focused = (project, sessions.len() - 1);
+        cx.notify();
+    }
+
+    /// Start the plain shell, as its key does.
+    fn start_shell(&mut self, cx: &mut Context<Self>) {
+        self.run(CommandId::Agent(crate::placeholder::SHELL), cx);
+    }
+
+    /// Go to the session that waits for the user after the focused one. It is
+    /// shown where it was hidden.
+    fn next_waiting(&mut self, cx: &mut Context<Self>) {
+        if let Some(focused) = dock::next_waiting(&self.data) {
+            self.data.focused = focused;
+            if self.sidebar.mode == SidebarMode::Hidden {
+                self.sidebar.toggle_visibility();
+            }
+            cx.notify();
+        }
     }
 
     /// The color of the state the dock reports, when a session waits for the
@@ -180,6 +300,11 @@ impl AppShell {
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         perf::log_first_frame();
+        // The shortcuts reach the shell while it, or anything in it, has the
+        // focus. A window that has just opened has none, so the shell takes it.
+        if window.focused(cx).is_none() {
+            self.focus.focus(window, cx);
+        }
         // Nothing reports where the focused session's row is unless a sidebar
         // shows one, and the mark on the divider has to go with it.
         let mode = self.sidebar.mode;
@@ -227,9 +352,28 @@ impl Render for AppShell {
             cx,
         );
 
+        let focus = self.focus.clone();
         let shell = div()
             .id("shell")
             .test_support()
+            .key_context(shortcuts::CONTEXT)
+            .track_focus(&focus)
+            .on_action(
+                cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NextWaiting, _, cx| this.next_waiting(cx)))
+            .on_action(
+                cx.listener(|this, _: &shortcuts::ToggleSidebar, _, cx| this.toggle_sidebar(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenDashboard, _, cx| this.navigate(Route::Dashboard, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenOverview, _, cx| {
+                    this.navigate(Route::MissionControl, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &StartShell, _, cx| this.start_shell(cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -256,9 +400,10 @@ impl Render for AppShell {
                     }),
             )
             // The strips hug the window's right edge over everything, the
-            // scene included.
+            // scene included, and the palette goes over the strips.
             .children(backdrop)
-            .children(edge_strips::render(self));
+            .children(edge_strips::render(self))
+            .children(self.palette.as_ref().map(|(palette, _)| palette.clone()));
         self.backdrop.schedule(now, watched, window, cx);
 
         shell

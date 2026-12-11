@@ -85,12 +85,17 @@ pub(super) fn lamp(status: SessionStatus, size: f32, cx: &App) -> Div {
         .bg(lamp_color(status, cx))
 }
 
-/// The agent's initial, in the agent's color.
-pub(super) fn agent_initial(agent: &Agent, size: f32) -> Div {
+/// The first letter of a name, as an agent's mark shows it.
+pub(super) fn initial(letter: &str, size: f32) -> Div {
     div()
         .text_size(px(size))
         .line_height(px(size * 1.2))
-        .child(agent.name.chars().next().unwrap_or('?').to_string())
+        .child(letter.to_string())
+}
+
+/// The agent's initial, in the agent's color.
+pub(super) fn agent_initial(agent: &Agent, size: f32) -> Div {
+    initial(&agent.name.chars().next().unwrap_or('?').to_string(), size)
 }
 
 /// An agent's mark: its initial in its own color, filling a square of `size`

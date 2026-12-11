@@ -156,6 +156,21 @@
     "identity_glow": "#6c5980",
     "identity_arc": "#9b91aa",
     "identity_dash": "#666274",
-    "identity_name": "#f0f8f8"
+    "identity_name": "#f0f8f8",
+    "palette_fill": "#232531",
+    "palette_border": "#464754",
+    "palette_sheen": "#9797aa",
+    "palette_accent": "#c6b3e0",
+    "palette_bar_fill": "#47405f",
+    "palette_bar_border": "#756f8d",
+    "palette_title": "#ececf1",
+    "palette_muted": "#b4b6bf",
+    "palette_bar_muted": "#beb7cf",
+    "palette_badge_border": "#3f414d",
+    "palette_badge_text": "#8e909c",
+    "palette_cap_border": "#454752",
+    "palette_cap_fill": "#2a2c33",
+    "palette_cap_text": "#d2d5da",
+    "palette_dot": "#66686f"
   }
 }

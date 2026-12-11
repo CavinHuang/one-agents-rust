@@ -95,6 +95,24 @@ fn main() {
             &format!("rail-waiting-still-{locale}"),
         );
 
+        // The command palette, brought up by its key, with nothing and then
+        // with something typed. The scene is off, so its colors can be
+        // measured on it.
+        let mut cx = context();
+        let (window, view) = open(&mut cx, DESKTOP, Snapshot::sample());
+        edit(&mut cx, &view, |shell, _| {
+            shell.backdrop_mut().set_preset(Preset::Off)
+        });
+        press(&mut cx, window, "cmd-k");
+        shot(&mut cx, window, dir, &format!("palette-still-{locale}"));
+        type_text(&mut cx, window, "start");
+        shot(
+            &mut cx,
+            window,
+            dir,
+            &format!("palette-query-still-{locale}"),
+        );
+
         // Offscreen nothing watches the window, so the scenes hold still. Each
         // one is moved forward by hand before it is photographed.
         for (preset, name, seconds) in [
@@ -193,6 +211,7 @@ fn context() -> HeadlessAppContext {
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::init(cx);
+        onerust_ui::shell::init(cx);
     });
     cx
 }
@@ -249,6 +268,18 @@ fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
 
 fn click(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: &'static str) {
     cx.update_window(window, |_, window, cx| window.click(id, cx))
+        .unwrap();
+}
+
+/// Press a key combination in the window, as `cmd-k` writes it.
+fn press(cx: &mut HeadlessAppContext, window: AnyWindowHandle, key: &str) {
+    cx.update_window(window, |_, window, cx| window.press(key, cx))
+        .unwrap();
+}
+
+/// Type text into whatever has the focus.
+fn type_text(cx: &mut HeadlessAppContext, window: AnyWindowHandle, text: &str) {
+    cx.update_window(window, |_, window, cx| window.input(text, cx))
         .unwrap();
 }
 

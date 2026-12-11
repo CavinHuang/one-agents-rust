@@ -16,6 +16,29 @@ pub enum SessionStatus {
     Stopped,
 }
 
+/// Where the plain shell is among [`agents`].
+pub const SHELL: usize = 5;
+
+/// The agents the first version connects, plus a plain shell.
+pub fn agents() -> Vec<Agent> {
+    [
+        ("Antigravity", 0x1783ff, 0x497d82, 0x58acae),
+        ("Codex", 0xececf1, 0x4e4e56, 0xa9a9b2),
+        ("Claude Code", 0xe39a7b, 0x6b4a40, 0xd9967a),
+        ("Kimi Code", 0xb9b9ff, 0x47477a, 0x8f8fe6),
+        ("Grok", 0xc9cdd6, 0x50535a, 0xaeb3bd),
+        ("Shell", 0x9fd6a8, 0x3d6a49, 0x6fc98a),
+    ]
+    .into_iter()
+    .map(|(name, tint, glow, strip)| Agent {
+        name: name.into(),
+        tint: rgb(tint).into(),
+        glow: rgb(glow).into(),
+        strip: rgb(strip).into(),
+    })
+    .collect()
+}
+
 /// An agent the user can start a session with.
 #[derive(Debug, Clone)]
 pub struct Agent {
@@ -70,6 +93,8 @@ pub struct SystemLoad {
 /// Everything the shell shows.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
+    /// The agents a session can be started with.
+    pub agents: Vec<Agent>,
     pub projects: Vec<Project>,
     /// Index of the project and of the session inside it that have focus.
     pub focused: (usize, usize),
@@ -82,22 +107,19 @@ pub struct Snapshot {
 impl Snapshot {
     /// A hand-written snapshot that resembles a real workspace.
     pub fn sample() -> Self {
+        let agents = agents();
         Self {
             projects: vec![Project {
                 name: "acme-api".into(),
                 tint: rgb(0x87c7e4).into(),
                 sessions: vec![Session {
                     title: None,
-                    agent: Agent {
-                        name: "Antigravity".into(),
-                        tint: rgb(0x1783ff).into(),
-                        glow: rgb(0x497d82).into(),
-                        strip: rgb(0x58acae).into(),
-                    },
+                    agent: agents[0].clone(),
                     status: SessionStatus::Ready,
                     updated_hours_ago: 23,
                 }],
             }],
+            agents,
             focused: (0, 0),
             quota: Quota {
                 window: "7d".into(),

@@ -5,7 +5,11 @@ use gpui_kit::{
     TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 
-use crate::{assets, perf, shell::AppShell, theme};
+use crate::{
+    assets, perf,
+    shell::{self, AppShell},
+    theme,
+};
 
 /// Size of the main window on first launch, in points.
 const WINDOW_WIDTH: f32 = 1280.;
@@ -25,6 +29,7 @@ pub fn run() {
         .run(|cx| {
             gpui_kit::init(cx);
             theme::init(cx);
+            shell::init(cx);
             open_main_window(cx).detach_and_log_err(cx);
         });
 }

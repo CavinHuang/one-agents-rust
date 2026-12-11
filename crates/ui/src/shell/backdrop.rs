@@ -13,6 +13,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, canvas, div, fill, linear_color_stop, linear_gradient, point,
     prelude::*, px, rgb, size, white,
 };
+use rust_i18n::t;
 
 use super::AppShell;
 
@@ -33,6 +34,18 @@ pub enum Preset {
 }
 
 impl Preset {
+    /// The scene's name in the interface language.
+    pub fn title(self) -> String {
+        match self {
+            Preset::Off => t!("scene.off"),
+            Preset::Rainy => t!("scene.rainy"),
+            Preset::Fireflies => t!("scene.fireflies"),
+            Preset::Starfall => t!("scene.starfall"),
+            Preset::Bokeh => t!("scene.bokeh"),
+        }
+        .to_string()
+    }
+
     /// Frames a second the scene moves at. A plain surface does not move.
     fn fps(self) -> f32 {
         match self {
