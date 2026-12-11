@@ -14,7 +14,8 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 pub use run::run;
 
-/// Switch the interface language for every `t!` in this crate.
+/// Switch the interface language. rust-i18n keeps one locale for the whole
+/// process, so this changes every `t!` in it.
 pub fn set_locale(locale: &str) {
     rust_i18n::set_locale(locale);
 }

@@ -16,6 +16,7 @@ use gpui_kit::{
 
 use onerust_ui::{assets, shell::AppShell, theme};
 
+// These repeat the same-named constants in `crates/ui/tests/support/mod.rs`; an example cannot import the test support module, so they must change together.
 /// The window the reference screenshots were taken in.
 const DESKTOP: Size<Pixels> = size(px(1826.), px(1009.));
 /// The smallest window the application allows.

@@ -73,17 +73,18 @@ fn collect_keys(dir: &std::path::Path, keys: &mut Vec<String>) {
             let source = std::fs::read_to_string(&path).expect("a Rust file can be read");
             keys.extend(
                 source
-                    .match_indices("t!(\"")
+                    .match_indices("t!(")
                     // `format!(` ends with the same letters; a key follows the macro alone.
                     .filter(|(at, _)| {
                         !source[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
                     })
-                    .map(|(at, _)| {
-                        source[at + 4..]
+                    .filter_map(|(at, _)| {
+                        // The key may sit on the next line, after any whitespace.
+                        let rest = source[at + 3..].trim_start();
+                        rest.strip_prefix('"')?
                             .split('"')
                             .next()
-                            .unwrap_or_default()
-                            .to_string()
+                            .map(|key| key.to_string())
                     }),
             );
         }

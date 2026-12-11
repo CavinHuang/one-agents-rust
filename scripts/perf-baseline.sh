@@ -23,7 +23,7 @@ cargo build --release -p onerust-ui --bin onerust
 LOG=$(mktemp -t onerust-perf)
 APP=""
 cleanup() {
-    [ -n "$APP" ] && kill "$APP" 2>/dev/null
+    [ -n "$APP" ] && kill "$APP" 2>/dev/null || true
     [ -n "$APP" ] && wait "$APP" 2>/dev/null || true
     rm -f "$LOG"
 }

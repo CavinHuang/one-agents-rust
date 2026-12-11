@@ -34,6 +34,7 @@ pub fn open_main_window(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Ap
     gpui_kit::open_window(main_window_options(cx), cx, |_, cx| cx.new(AppShell::new))
 }
 
+/// The main window's bounds, minimum size and title-bar style.
 pub fn main_window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(centered(

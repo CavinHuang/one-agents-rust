@@ -108,6 +108,11 @@ pub(super) fn sparkline(history: Rc<[f32]>, color: Hsla) -> impl IntoElement {
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, _| {
+            // With fewer than two samples there is no line to draw, and the
+            // spacing below would divide by zero.
+            if history.len() < 2 {
+                return;
+            }
             let peak = history.iter().copied().fold(0.01, f32::max);
             let step = bounds.size.width / (history.len() - 1) as f32;
             let at = |index: usize| {
