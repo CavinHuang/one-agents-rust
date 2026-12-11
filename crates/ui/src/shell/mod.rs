@@ -119,10 +119,10 @@ impl AppShell {
         let Some(press) = self.press.as_mut() else {
             return;
         };
-        let was_dragging = press.dragging;
         press.x = x;
-        press.dragging = (x - press.origin).abs() >= DIVIDER_DRAG_THRESHOLD;
-        if press.dragging || was_dragging {
+        // Once the threshold is crossed it stays a drag until the pointer is released.
+        press.dragging = press.dragging || (x - press.origin).abs() >= DIVIDER_DRAG_THRESHOLD;
+        if press.dragging {
             cx.notify();
         }
     }

@@ -169,6 +169,27 @@ fn releasing_near_the_default_width_restores_the_default(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_drag_that_returns_to_its_start_is_not_a_click(cx: &mut TestAppContext) {
+    let (window, shell) = support::open_shell(cx, DESKTOP);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        let start = window.find("sidebar-divider").bounds().center();
+        window.pointer_down(start, MouseButton::Left, cx);
+        window.pointer_move(point(px(500.), px(500.)), Some(MouseButton::Left), cx);
+        assert!(near(width_of(window, cx, "sidebar"), 500.));
+
+        let back = point(px(SIDEBAR + 1.), start.y);
+        window.pointer_move(back, Some(MouseButton::Left), cx);
+        window.pointer_up(back, MouseButton::Left, cx);
+
+        let sidebar = shell.read(cx).sidebar();
+        assert_eq!(sidebar.mode, SidebarMode::Full);
+        assert_eq!(sidebar.width, SidebarWidth::Default);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn hiding_the_sidebar_during_a_drag_does_not_stick(cx: &mut TestAppContext) {
     let (window, shell) = support::open_shell(cx, DESKTOP);
 
