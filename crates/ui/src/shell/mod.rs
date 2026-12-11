@@ -5,6 +5,7 @@ pub mod splitter;
 mod main_pane;
 mod sidebar;
 mod title_bar;
+mod widgets;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{

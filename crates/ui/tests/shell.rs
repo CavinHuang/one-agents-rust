@@ -64,6 +64,14 @@ fn shell_places_the_title_bar_sidebar_and_main_pane(cx: &mut TestAppContext) {
         let divider = window.find("sidebar-divider").bounds();
         assert!(near(divider.origin.x.as_f32(), SIDEBAR - 3.));
         assert!(near(divider.size.width.as_f32(), 6.));
+
+        // The agent and quota capsule is centred on the window, not on the
+        // space left between the side controls.
+        let capsule = window.find("title-session-group").bounds();
+        assert!(near(capsule.size.width.as_f32(), 254.));
+        assert!(near(capsule.size.height.as_f32(), 28.));
+        assert!(near(capsule.center().x.as_f32(), 913.));
+        assert!(near(capsule.center().y.as_f32(), 20.));
     })
     .unwrap();
 }
@@ -221,10 +229,12 @@ fn navigation_buttons_switch_the_main_pane(cx: &mut TestAppContext) {
         window.click("nav-dashboard", cx);
         assert_eq!(shell.read(cx).route(), Route::Dashboard);
         assert!(window.find("dashboard-placeholder").visible());
+        assert!(window.try_find("title-session-group").is_none());
 
         window.click("nav-mission-control", cx);
         assert_eq!(shell.read(cx).route(), Route::MissionControl);
         assert!(window.find("mission-control-placeholder").visible());
+        assert!(window.find("title-status-pill").visible());
     })
     .unwrap();
 }
@@ -244,6 +254,34 @@ fn labels_follow_the_interface_language(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(window.find("nav-dashboard").label(), Some("看板"));
         assert_eq!(window.find("nav-mission-control").label(), Some("总览"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_title_bar_follows_the_route(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, _shell) = support::open_shell(cx, DESKTOP);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        onerust_ui::set_locale("en");
+        window.render_frame(cx);
+        // The workspace names its project and shows the machine's load.
+        assert_eq!(window.find("title-tab").label(), Some("[acme-api]"));
+        assert!(window.find("title-system-load").visible());
+        assert!(window.try_find("dashboard-refresh").is_none());
+
+        // The dashboard has neither a session nor a load to show.
+        window.click("nav-dashboard", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("title-tab").label(), Some("Dashboard"));
+        assert!(window.try_find("title-system-load").is_none());
+        assert!(window.find("dashboard-refresh").visible());
+
+        window.click("nav-mission-control", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("title-tab").label(), Some("[acme-api]"));
+        assert!(window.find("title-system-load").visible());
     })
     .unwrap();
 }
