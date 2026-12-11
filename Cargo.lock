@@ -5055,6 +5055,7 @@ name = "onerust-ui"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "rust-i18n",
  "serde",
  "serde_json",
 ]
