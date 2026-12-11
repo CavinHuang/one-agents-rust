@@ -24,6 +24,8 @@ pub struct Agent {
     pub tint: Hsla,
     /// The color the capsule in the title bar takes from the agent.
     pub glow: Hsla,
+    /// The color of the agent's strip at the window's right edge.
+    pub strip: Hsla,
 }
 
 /// One live terminal running an agent.
@@ -90,6 +92,7 @@ impl Snapshot {
                         name: "Antigravity".into(),
                         tint: rgb(0x1783ff).into(),
                         glow: rgb(0x497d82).into(),
+                        strip: rgb(0x58acae).into(),
                     },
                     status: SessionStatus::Ready,
                     updated_hours_ago: 23,

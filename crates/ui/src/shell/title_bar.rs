@@ -10,7 +10,8 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use super::widgets::{
-    self, agent_mark, icon, label, lamp, mono_weight, panel_icon, ring, sparkline, status_text,
+    self, agent_mark, horizontal, icon, label, lamp, mono_weight, panel_icon, ring, sparkline,
+    status_text,
 };
 use super::{AppShell, Route};
 use crate::{
@@ -142,10 +143,7 @@ fn session_group(session: &Session, quota: &Quota, cx: &App) -> impl IntoElement
     let theme = cx.theme();
     let colors = shell_colors(cx);
     let state = widgets::lamp_color(session.status, cx);
-    let attention = matches!(
-        session.status,
-        SessionStatus::Waiting | SessionStatus::Stopped
-    );
+    let attention = widgets::needs_user(session.status);
     let (border_top, border_bottom) = if attention {
         (state.opacity(ATTENTION + 0.004), state.opacity(ATTENTION))
     } else {
@@ -313,10 +311,6 @@ fn vertical(top: Hsla, bottom: Hsla) -> gpui_kit::Background {
         linear_color_stop(top, 0.),
         linear_color_stop(bottom, 1.),
     )
-}
-
-fn horizontal(from: Hsla, to: Hsla) -> gpui_kit::Background {
-    linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.))
 }
 
 /// The focused session's status, for the overview that has no terminal.

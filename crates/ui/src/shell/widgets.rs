@@ -40,6 +40,15 @@ pub(super) fn mono_weight(text: &str, size: f32, weight: FontWeight, color: Hsla
         .child(text.to_string())
 }
 
+/// A fill that runs from `from` at the left edge to `to` at the right.
+pub(super) fn horizontal(from: Hsla, to: Hsla) -> gpui_kit::Background {
+    gpui_kit::linear_gradient(
+        90.,
+        gpui_kit::linear_color_stop(from, 0.),
+        gpui_kit::linear_color_stop(to, 1.),
+    )
+}
+
 /// A named icon at `size` points.
 pub(super) fn icon(name: IconName, size: f32, color: Hsla) -> Icon {
     Icon::new(name).size(px(size)).text_color(color)
@@ -98,9 +107,16 @@ pub(super) fn agent_mark(agent: &Agent, size: f32) -> Div {
         .child(agent_initial(agent, size * 1.05))
 }
 
+/// Whether a session needs the user: it waits for them to confirm something,
+/// or it stopped and says so. Such a session is named by its state, in the
+/// color of that state.
+pub(super) fn needs_user(status: SessionStatus) -> bool {
+    matches!(status, SessionStatus::Waiting | SessionStatus::Stopped)
+}
+
 /// The agent's tile: a framed square with the agent's mark, standing a little
-/// lighter than the card it sits on.
-pub(super) fn agent_tile(agent: &Agent, size: f32, cx: &App) -> Div {
+/// lighter than the card it sits on, in a frame of the given color.
+pub(super) fn agent_tile(agent: &Agent, size: f32, frame: Hsla) -> Div {
     div()
         .size(px(size))
         .flex_shrink_0()
@@ -109,7 +125,7 @@ pub(super) fn agent_tile(agent: &Agent, size: f32, cx: &App) -> Div {
         .justify_center()
         .rounded(px(6.))
         .border_1()
-        .border_color(shell_colors(cx).agent_tile_border)
+        .border_color(frame)
         .bg(white().opacity(0.04))
         .child(agent_mark(agent, size - 10.))
 }

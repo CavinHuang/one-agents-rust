@@ -16,6 +16,7 @@ use gpui_kit::{
 
 use onerust_ui::{
     assets,
+    placeholder::{SessionStatus, Snapshot},
     shell::{AppShell, Preset},
     theme,
 };
@@ -25,6 +26,8 @@ use onerust_ui::{
 const DESKTOP: Size<Pixels> = size(px(1826.), px(1009.));
 /// The smallest window the application allows.
 const MINIMUM: Size<Pixels> = size(px(960.), px(600.));
+/// A laptop's screen, where the sidebar is narrower.
+const LAPTOP: Size<Pixels> = size(px(1512.), px(893.));
 
 fn main() {
     let dir = std::env::args().nth(1).expect("an output directory");
@@ -35,7 +38,7 @@ fn main() {
         onerust_ui::set_locale(locale);
 
         let mut cx = context();
-        let (window, _view) = open(&mut cx, DESKTOP);
+        let (window, _view) = open(&mut cx, DESKTOP, Snapshot::sample());
         shot(&mut cx, window, dir, &format!("workspace-{locale}"));
         // The same frame without the backdrop, for measuring colors on.
         edit(&mut cx, &_view, |shell, _| {
@@ -53,8 +56,44 @@ fn main() {
         shot(&mut cx, window, dir, &format!("rail-{locale}"));
 
         let mut cx = context();
-        let (window, _view) = open(&mut cx, MINIMUM);
+        let (window, _view) = open(&mut cx, MINIMUM, Snapshot::sample());
         shot(&mut cx, window, dir, &format!("minimum-{locale}"));
+
+        // A session that waits for the user lights the shell up in the color
+        // of that state and puts a strip at the window's edge. The scene is
+        // left on for the first shot and switched off for measuring on.
+        let mut cx = context();
+        let (window, _view) = open(&mut cx, DESKTOP, waiting());
+        shot(&mut cx, window, dir, &format!("workspace-waiting-{locale}"));
+        edit(&mut cx, &_view, |shell, _| {
+            shell.backdrop_mut().set_preset(Preset::Off)
+        });
+        shot(
+            &mut cx,
+            window,
+            dir,
+            &format!("workspace-waiting-still-{locale}"),
+        );
+
+        // The same on a laptop's screen, where the sidebar is narrower.
+        let mut cx = context();
+        let (window, _view) = open(&mut cx, LAPTOP, waiting());
+        edit(&mut cx, &_view, |shell, _| {
+            shell.backdrop_mut().set_preset(Preset::Off)
+        });
+        shot(
+            &mut cx,
+            window,
+            dir,
+            &format!("laptop-waiting-still-{locale}"),
+        );
+        click(&mut cx, window, "sidebar-divider");
+        shot(
+            &mut cx,
+            window,
+            dir,
+            &format!("rail-waiting-still-{locale}"),
+        );
 
         // Offscreen nothing watches the window, so the scenes hold still. Each
         // one is moved forward by hand before it is photographed.
@@ -63,7 +102,7 @@ fn main() {
             (Preset::Bokeh, "bokeh", 3.),
         ] {
             let mut cx = context();
-            let (window, view) = open(&mut cx, DESKTOP);
+            let (window, view) = open(&mut cx, DESKTOP, Snapshot::sample());
             edit(&mut cx, &view, |shell, _| {
                 shell.backdrop_mut().set_preset(preset)
             });
@@ -86,7 +125,7 @@ fn main() {
             ("sweep", Preset::Bokeh, 0.9, Some(sweeping)),
         ] {
             let mut cx = context();
-            let (window, view) = open(&mut cx, DESKTOP);
+            let (window, view) = open(&mut cx, DESKTOP, Snapshot::sample());
             edit(&mut cx, &view, |shell, _| {
                 shell.backdrop_mut().set_preset(preset)
             });
@@ -106,6 +145,13 @@ fn main() {
             shot(&mut cx, window, dir, &format!("backdrop-{name}-{locale}"));
         }
     }
+}
+
+/// The sample workspace, with its session waiting for the user.
+fn waiting() -> Snapshot {
+    let mut snapshot = Snapshot::sample();
+    snapshot.projects[0].sessions[0].status = SessionStatus::Waiting;
+    snapshot
 }
 
 fn striking(shell: &AppShell) -> bool {
@@ -151,10 +197,12 @@ fn context() -> HeadlessAppContext {
     cx
 }
 
-/// Open an invisible window of the given size showing a shell.
+/// Open an invisible window of the given size showing a shell driven by
+/// `data`.
 fn open(
     cx: &mut HeadlessAppContext,
     window_size: Size<Pixels>,
+    data: Snapshot,
 ) -> (AnyWindowHandle, Entity<AppShell>) {
     let view = Rc::new(RefCell::new(None));
     let opening = cx.update(|cx| {
@@ -171,7 +219,7 @@ fn open(
             },
             cx,
             move |_, cx| {
-                let shell = cx.new(AppShell::new);
+                let shell = cx.new(|cx| AppShell::with_data(data, cx));
                 *view.borrow_mut() = Some(shell.clone());
                 shell
             },

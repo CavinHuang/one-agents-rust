@@ -39,6 +39,11 @@ pub struct ShellColors {
     pub capsule_border: Hsla,
     /// The status strip at the bottom of the sidebar.
     pub dock: Hsla,
+    /// The message of a dock where a session waits for the user, and the
+    /// two ends of the fill of the key cap beside it.
+    pub dock_waiting_text: Hsla,
+    pub dock_cap_left: Hsla,
+    pub dock_cap_right: Hsla,
     /// Small count badges.
     pub badge: Hsla,
     /// Top of the selected session card's gradient.

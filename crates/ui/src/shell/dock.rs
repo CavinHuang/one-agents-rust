@@ -1,5 +1,24 @@
-//! The one-line summary shown at the bottom of the sidebar.
-use crate::placeholder::SessionStatus;
+//! The status dock: the one-line summary of every session shown at the bottom
+//! of the sidebar. The rest of the shell reads the summary too: when a session
+//! waits for the user, the dock, the horizon, the divider's handle and the
+//! window's edge take that state's color.
+use gpui_kit::assets::IconName;
+use gpui_kit::component::ActiveTheme;
+use gpui_kit::{
+    App, Context, Div, FontWeight, Hsla, Styled, TestSupportExt as _, div, prelude::*, px,
+};
+use rust_i18n::t;
+
+use super::AppShell;
+use super::widgets::{horizontal, icon, label, mono};
+use crate::{
+    placeholder::{SessionStatus, Snapshot},
+    theme::shell_colors,
+};
+
+/// The key that leads to the session that waits for the user: Command and a
+/// period. The dock names it beside its message.
+pub const NEXT_WAITING_KEY: &str = "\u{2318}.";
 
 /// What the dock tells the user about every session at a glance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9,19 +28,277 @@ pub enum DockSummary {
     Waiting(usize),
 }
 
-/// Summarize session statuses, the most urgent first: a session that waits for
-/// the user outranks any number of sessions that are merely running.
+impl DockSummary {
+    /// The status the summary reports, when it has one.
+    pub fn status(self) -> Option<SessionStatus> {
+        match self {
+            Self::AllReady => None,
+            Self::Running(_) => Some(SessionStatus::Running),
+            Self::Waiting(_) => Some(SessionStatus::Waiting),
+        }
+    }
+
+    /// Whether a session waits for the user. The shell then lights up in the
+    /// color of that state.
+    pub fn needs_user(self) -> bool {
+        matches!(self, Self::Waiting(_))
+    }
+
+    /// Fold one more session's status in: a session that waits for the user
+    /// outranks any number of sessions that are merely running.
+    fn with(self, status: SessionStatus) -> Self {
+        match (self, status) {
+            (Self::Waiting(count), SessionStatus::Waiting) => Self::Waiting(count + 1),
+            (Self::Waiting(count), _) => Self::Waiting(count),
+            (_, SessionStatus::Waiting) => Self::Waiting(1),
+            (Self::Running(count), SessionStatus::Running) => Self::Running(count + 1),
+            (Self::Running(count), _) => Self::Running(count),
+            (_, SessionStatus::Running) => Self::Running(1),
+            (summary, _) => summary,
+        }
+    }
+}
+
+/// Summarize every session of the data, the most urgent first.
+pub fn summary(data: &Snapshot) -> DockSummary {
+    data.sessions()
+        .fold(DockSummary::AllReady, |summary, session| {
+            summary.with(session.status)
+        })
+}
+
+/// Summarize the given statuses, the most urgent first.
 pub fn summarize(statuses: &[SessionStatus]) -> DockSummary {
-    let count = |status| statuses.iter().filter(|&&seen| seen == status).count();
-    let waiting = count(SessionStatus::Waiting);
-    if waiting > 0 {
-        return DockSummary::Waiting(waiting);
-    }
-    let running = count(SessionStatus::Running);
-    if running > 0 {
-        return DockSummary::Running(running);
-    }
-    DockSummary::AllReady
+    statuses
+        .iter()
+        .fold(DockSummary::AllReady, |summary, &status| {
+            summary.with(status)
+        })
+}
+
+/// The dock of the full sidebar: the summary and the buttons at the very
+/// bottom, `width` points wide.
+pub(super) fn render(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> impl IntoElement {
+    let theme = cx.theme();
+    let colors = shell_colors(cx);
+    let summary = summary(shell.data());
+    let (lamp, text) = match summary {
+        DockSummary::AllReady => (colors.lamp_ready, t!("sidebar.all_ready").to_string()),
+        DockSummary::Running(count) => (
+            colors.lamp_running,
+            if count == 1 {
+                t!("sidebar.dock_running_one", count = count)
+            } else {
+                t!("sidebar.dock_running_other", count = count)
+            }
+            .to_string(),
+        ),
+        DockSummary::Waiting(count) => (
+            colors.lamp_waiting,
+            if count == 1 {
+                t!("sidebar.dock_waiting_one", count = count)
+            } else {
+                t!("sidebar.dock_waiting_other", count = count)
+            }
+            .to_string(),
+        ),
+    };
+    // A session that waits for the user lights the dock up in the color of
+    // that state, and its line takes the place of the border.
+    let lit = summary.needs_user().then_some(colors.lamp_waiting);
+    // The message, led by its lamp.
+    let message = match lit {
+        Some(color) => waiting_pill(&text, color, cx).into_any_element(),
+        None => div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .pl(px(13.))
+            .child(
+                div()
+                    .id("dock-lamp")
+                    .test_support()
+                    .size(px(7.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(lamp),
+            )
+            .child(div().w(px(9.)))
+            .child(mono(&text, 11., colors.secondary_text, cx))
+            .into_any_element(),
+    };
+    div()
+        .id("dock")
+        .test_support()
+        .aria_label(text)
+        .relative()
+        .h(px(38.))
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .bg(colors.dock)
+        .children(lit.map(|color| alert(color, width)))
+        .when(lit.is_none(), |dock| {
+            dock.border_t_1().border_color(theme.border)
+        })
+        .when(lit.is_some(), |dock| dock.pt(px(1.)))
+        .pr(px(14.))
+        .child(message)
+        .child(div().flex_1())
+        .child(icon(IconName::Command, 14., colors.secondary_text))
+        .child(div().w(px(10.)))
+        .child(icon(IconName::PanelLeft, 14., colors.secondary_text))
+        .child(div().w(px(10.)))
+        .child(icon(
+            IconName::SlidersHorizontal,
+            14.,
+            colors.secondary_text,
+        ))
+}
+
+/// The dock's message while a session waits for the user: a capsule in the
+/// color of that state, ending in the key that leads to what the session needs.
+fn waiting_pill(text: &str, color: Hsla, cx: &App) -> impl IntoElement {
+    let colors = shell_colors(cx);
+    div()
+        .id("dock-pill")
+        .test_support()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .h(px(26.))
+        .ml(px(8.))
+        .rounded_full()
+        .border_1()
+        .border_color(color.opacity(PILL_BORDER))
+        .bg(horizontal(
+            color.opacity(PILL_FILL[0]),
+            color.opacity(PILL_FILL[1]),
+        ))
+        .pl(px(12.))
+        .pr(px(8.))
+        .child(
+            div()
+                .id("dock-lamp")
+                .test_support()
+                .size(px(6.))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(color),
+        )
+        .child(div().w(px(9.5)))
+        .child(label(
+            text,
+            12.,
+            FontWeight::NORMAL,
+            colors.dock_waiting_text,
+        ))
+        .child(div().w(px(6.5)))
+        .child(
+            div()
+                .id("dock-key")
+                .test_support()
+                .w(px(23.))
+                .h(px(20.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(2.))
+                .border_1()
+                .border_color(color.opacity(CAP_BORDER))
+                .bg(horizontal(colors.dock_cap_left, colors.dock_cap_right))
+                .child(mono(NEXT_WAITING_KEY, 11., color, cx)),
+        )
+}
+
+/// The capsule's border, its fill from the left end to the right, and the
+/// frame of the key cap inside it: how much of the state's color each takes.
+const PILL_BORDER: f32 = 0.5;
+const PILL_FILL: [f32; 2] = [0.21, 0.10];
+const CAP_BORDER: f32 = 0.37;
+
+/// The alert a dock shows while a session waits for the user, covering it
+/// from edge to edge: the tint, the line along the top and the one hanging
+/// under it.
+pub(super) fn alert(color: Hsla, width: f32) -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .child(wash(color, ALERT_TINT, width)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(1.))
+                .child(wash(color, ALERT_LINE, width)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(1.))
+                .left_0()
+                .right_0()
+                .h(px(0.5))
+                .child(wash(color, ALERT_UNDERLINE, width)),
+        )
+}
+
+/// One of the three washes of the alert: how strong the state's color is at
+/// the left edge and at the end of a fade, and how long that fade is in a
+/// dock of the given width. Beyond the fade the color stays as faint as it
+/// ended.
+#[derive(Clone, Copy)]
+struct Wash {
+    strength: [f32; 2],
+    fade: fn(f32) -> f32,
+}
+
+/// The line along the top fades over all but the last 64 points of the dock
+/// and stays faint after that. The tint over the background and the fainter
+/// line under the top one go on fading to nothing, the first over 0.85 of
+/// the dock's width and the second over 0.82 of it.
+const ALERT_LINE: Wash = Wash {
+    strength: [0.94, 0.35],
+    fade: |width| width - 64.,
+};
+const ALERT_UNDERLINE: Wash = Wash {
+    strength: [0.93, 0.],
+    fade: |width| width * 0.82,
+};
+const ALERT_TINT: Wash = Wash {
+    strength: [0.157, 0.],
+    fade: |width| width * 0.85,
+};
+
+/// A wash of color across a dock `width` wide. A fill fades between two
+/// colors only, so the fade and what follows it are two pieces side by side.
+fn wash(color: Hsla, wash: Wash, width: f32) -> Div {
+    // However narrow the dock, the fade takes at least half of it.
+    let fade = (wash.fade)(width).clamp(width / 2., width);
+    let [from, to] = wash.strength;
+    div()
+        .flex()
+        .w_full()
+        .h_full()
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(fade))
+                .h_full()
+                .bg(horizontal(color.opacity(from), color.opacity(to))),
+        )
+        .when(to > 0. && fade < width, |wash| {
+            wash.child(div().flex_1().min_w_0().h_full().bg(color.opacity(to)))
+        })
 }
 
 #[cfg(test)]
@@ -59,5 +336,40 @@ mod tests {
             summarize(&[SessionStatus::Running, SessionStatus::Waiting]),
             DockSummary::Waiting(1)
         );
+        assert_eq!(
+            summarize(&[SessionStatus::Waiting, SessionStatus::Running]),
+            DockSummary::Waiting(1)
+        );
+    }
+
+    #[test]
+    fn waiting_sessions_are_counted_whatever_else_runs() {
+        assert_eq!(
+            summarize(&[
+                SessionStatus::Ready,
+                SessionStatus::Waiting,
+                SessionStatus::Stopped,
+                SessionStatus::Waiting,
+                SessionStatus::Running,
+                SessionStatus::Waiting
+            ]),
+            DockSummary::Waiting(3)
+        );
+    }
+
+    #[test]
+    fn only_the_states_that_need_watching_have_a_color() {
+        assert_eq!(DockSummary::AllReady.status(), None);
+        assert_eq!(
+            DockSummary::Running(3).status(),
+            Some(SessionStatus::Running)
+        );
+        assert_eq!(
+            DockSummary::Waiting(1).status(),
+            Some(SessionStatus::Waiting)
+        );
+        assert!(!DockSummary::Running(3).needs_user());
+        assert!(!DockSummary::AllReady.needs_user());
+        assert!(DockSummary::Waiting(2).needs_user());
     }
 }

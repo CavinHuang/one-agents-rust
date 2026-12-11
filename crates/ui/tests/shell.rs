@@ -460,6 +460,102 @@ fn the_dock_names_the_most_urgent_state(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_waiting_session_lights_up_the_shell(cx: &mut TestAppContext) {
+    let (window, _shell) = support::open_shell_with(cx, DESKTOP, support::waiting_workspace());
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // The dock keeps its place and its height; its message becomes a
+        // capsule with the key that leads to the waiting session. Its box is
+        // the reference's, whatever the words in it weigh.
+        let dock = window.find("dock").bounds();
+        assert_eq!(frame_of(window, "dock"), (971., 38., 0., 364.));
+        let pill = window.find("dock-pill").bounds();
+        assert!(near(pill.size.height.as_f32(), 26.), "{pill:?}");
+        assert!(near(pill.origin.x.as_f32(), 8.), "{pill:?}");
+        assert!(near(pill.origin.y.as_f32() - dock.origin.y.as_f32(), 6.));
+        let lamp = window.find("dock-lamp").bounds();
+        assert!(near(lamp.size.width.as_f32(), 6.) && near(lamp.size.height.as_f32(), 6.));
+        assert!(near(lamp.origin.x.as_f32() - pill.origin.x.as_f32(), 13.));
+        assert!(near(lamp.center().y.as_f32(), pill.center().y.as_f32()));
+        let key = window.find("dock-key").bounds();
+        assert!(near(key.size.width.as_f32(), 23.), "{key:?}");
+        assert!(near(key.size.height.as_f32(), 20.), "{key:?}");
+        assert!(near(key.center().y.as_f32(), pill.center().y.as_f32()));
+        assert!(
+            near(key.right().as_f32() - pill.right().as_f32(), -9.),
+            "{key:?} {pill:?}"
+        );
+
+        // The handle on the divider stays where it was, in the same box.
+        let row = window
+            .find(ElementId::NamedInteger("session-card".into(), 0))
+            .bounds();
+        let tab = window.find("session-tab").bounds();
+        assert!(near(tab.size.height.as_f32(), 43.) && near(tab.size.width.as_f32(), 2.));
+        assert!(near(tab.center().y.as_f32(), row.center().y.as_f32()));
+        assert!(near(tab.origin.x.as_f32(), 364.));
+
+        // A strip for the waiting agent hugs the window's right edge.
+        let strip = window
+            .find(ElementId::NamedInteger("edge-strip".into(), 0))
+            .bounds();
+        assert!(near(strip.size.width.as_f32(), 9.) && near(strip.size.height.as_f32(), 34.));
+        assert!(near(strip.origin.y.as_f32(), 50.), "{strip:?}");
+        assert!(near(strip.right().as_f32(), 1826.), "{strip:?}");
+
+        // The rail keeps the strip and the lit handle.
+        window.click("sidebar-divider", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let strip = window
+            .find(ElementId::NamedInteger("edge-strip".into(), 0))
+            .bounds();
+        assert!(near(strip.right().as_f32(), 1826.) && near(strip.origin.y.as_f32(), 50.));
+        let tab = window.find("session-tab").bounds();
+        assert!(near(tab.origin.x.as_f32(), 56. - 1.2), "{tab:?}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn only_agents_with_a_waiting_session_get_a_strip(cx: &mut TestAppContext) {
+    let (idle, _shell) = support::open_shell(cx, DESKTOP);
+    cx.update_window(idle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("edge-strips").is_none());
+        assert!(window.try_find("dock-pill").is_none());
+        let lamp = window.find("dock-lamp").bounds();
+        assert!(near(lamp.size.width.as_f32(), 7.) && near(lamp.origin.x.as_f32(), 13.));
+    })
+    .unwrap();
+
+    let (window, _shell) = support::open_shell_with(cx, DESKTOP, support::two_waiting_agents());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // One strip per agent that waits, one under the other with a gap.
+        let first = window
+            .find(ElementId::NamedInteger("edge-strip".into(), 0))
+            .bounds();
+        let second = window
+            .find(ElementId::NamedInteger("edge-strip".into(), 1))
+            .bounds();
+        assert!(near(first.origin.y.as_f32(), 50.) && near(first.size.height.as_f32(), 34.));
+        assert!(near(
+            second.origin.y.as_f32() - first.origin.y.as_f32(),
+            42.
+        ));
+        assert!(near(first.origin.x.as_f32(), second.origin.x.as_f32()));
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("edge-strip".into(), 2))
+                .is_none()
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn the_sidebar_follows_the_measured_layout(cx: &mut TestAppContext) {
     let (window, _shell) = support::open_shell(cx, DESKTOP);
 

@@ -3,6 +3,7 @@ use std::{cell::Cell, rc::Rc};
 
 pub mod backdrop;
 pub mod dock;
+pub mod edge_strips;
 pub mod splitter;
 
 mod main_pane;
@@ -12,13 +13,13 @@ mod widgets;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render, Styled, TestSupportExt as _, Window, WindowVisibility, canvas,
-    div, prelude::*, px,
+    AnyElement, App, Bounds, Context, DispatchPhase, Hsla, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Render, Styled, TestSupportExt as _, Window,
+    WindowVisibility, canvas, div, prelude::*, px,
 };
 use rust_i18n::t;
 
-use crate::{perf, placeholder::Snapshot};
+use crate::{perf, placeholder::Snapshot, theme::shell_colors};
 
 pub use backdrop::Preset;
 pub use splitter::{Density, DragHint, SidebarLayout, SidebarMode, SidebarWidth};
@@ -110,6 +111,14 @@ impl AppShell {
         cx.notify();
     }
 
+    /// The color of the state the dock reports, when a session waits for the
+    /// user. The shell then lights up in it.
+    fn alert(&self, cx: &App) -> Option<Hsla> {
+        dock::summary(&self.data)
+            .needs_user()
+            .then(|| shell_colors(cx).lamp_waiting)
+    }
+
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar.toggle_visibility();
         self.press = None;
@@ -198,7 +207,9 @@ impl Render for AppShell {
         // The mark goes after the main pane: it reaches past the sidebar, which
         // the pane would otherwise paint over.
         let session_tab = (mode != SidebarMode::Hidden)
-            .then(|| sidebar::session_tab(self.session_row.get(), sidebar_width, cx))
+            .then(|| {
+                sidebar::session_tab(self.session_row.get(), sidebar_width, self.alert(cx), cx)
+            })
             .flatten();
         // The scene goes over everything in the flow of the window; popovers
         // are drawn after it. It only moves while the window is on screen and
@@ -244,7 +255,10 @@ impl Render for AppShell {
                         body.child(snap_badge(hint, sidebar_width, cx))
                     }),
             )
-            .children(backdrop);
+            // The strips hug the window's right edge over everything, the
+            // scene included.
+            .children(backdrop)
+            .children(edge_strips::render(self));
         self.backdrop.schedule(now, watched, window, cx);
 
         shell

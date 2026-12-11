@@ -84,3 +84,19 @@ pub fn waiting_workspace() -> Snapshot {
     snapshot.projects[0].sessions[0].status = onerust_ui::placeholder::SessionStatus::Waiting;
     snapshot
 }
+
+/// A workspace where a second agent's session waits for the user too, among
+/// sessions of the first agent that do not.
+pub fn two_waiting_agents() -> Snapshot {
+    let mut snapshot = Snapshot::sample();
+    let first = &mut snapshot.projects[0].sessions[0];
+    first.status = onerust_ui::placeholder::SessionStatus::Waiting;
+    let mut running = first.clone();
+    running.status = onerust_ui::placeholder::SessionStatus::Running;
+    let mut other = first.clone();
+    other.agent.name = "Builder".into();
+    let mut idle = first.clone();
+    idle.status = onerust_ui::placeholder::SessionStatus::Ready;
+    snapshot.projects[0].sessions.extend([running, other, idle]);
+    snapshot
+}

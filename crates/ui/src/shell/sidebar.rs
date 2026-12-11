@@ -4,15 +4,16 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, ElementId, FontWeight, Hsla, Path, PathBuilder, Pixels,
-    Point, Styled, TestSupportExt as _, Window, canvas, div, point, prelude::*, px, white,
+    Point, Styled, TestSupportExt as _, Window, canvas, div, fill, point, prelude::*, px, size,
+    white,
 };
 use rust_i18n::t;
 use std::{cell::Cell, rc::Rc};
 
-use super::dock::{self, DockSummary};
+use super::dock;
 use super::widgets::{
-    agent_initial, agent_tile, icon, key_cap, label, mono, mono_weight, plus, status_text,
-    target_button,
+    agent_initial, agent_tile, icon, key_cap, label, lamp, lamp_color, mono, mono_weight,
+    needs_user, plus, status_text, target_button,
 };
 use super::{AppShell, Density, Route, SidebarMode, splitter};
 use crate::{
@@ -83,25 +84,58 @@ const GLOW: [&[(f32, f32)]; 3] = [
 /// How much of the glow's color each of the three shapes adds, from the outer
 /// one in. Stacked, they give the reference's three levels.
 const GLOW_ALPHAS: [f32; 3] = [0.043, 0.049, 0.066];
-/// The arc under the slogan is the top of a very large circle: its radius, the
-/// height of its apex, and how far below it a fainter echo runs.
-const ARC_RADIUS: f32 = 800.;
-const ARC_APEX: f32 = 63.4;
-const ARC_ECHO: f32 = 7.;
+/// The arc under the slogan is the top of a very large circle. Whatever the
+/// sidebar's width, the circle passes this far below the apex at the
+/// sidebar's edges, so a narrow sidebar bends it more than a wide one. Then
+/// the height of the apex.
+const ARC_EDGE_DROP: f32 = 20.8;
+const ARC_APEX: f32 = 63.5;
 /// How far out the arc steps down in brightness: the shares of the half-width
 /// at which it does, the four levels, and the share at which it ends.
 const ARC_STEPS: [f32; 3] = [0.411, 0.614, 0.72];
 const ARC_LEVELS: [f32; 4] = [1., 0.67, 0.405, 0.15];
 const ARC_END: f32 = 0.923;
-/// The ruler's ticks: their spacing, the offset of the first long one from the
-/// centre, and how many long ones there are, every fourth tick. Each fades
-/// with its distance from the apex.
-const TICK_STEP: f32 = 13.5;
-const TICK_FIRST: f32 = -60.75;
+/// How far below the arc its echo runs, and that both step down together:
+/// the echo takes the arc's faintest level, times the level of the stretch
+/// it is in. While a session waits for the user, both take the color of that
+/// state at these strengths instead of their own, stepping down as before.
+const ARC_ECHO: f32 = 7.;
+const ARC_ALERT: f32 = 0.57;
+const ECHO_ALERT: f32 = 0.105;
+/// The bright point on the apex: its radius, and how much of its color it
+/// takes.
+const APEX_POINT_RADIUS: f32 = 1.6;
+const APEX_POINT_STRENGTH: f32 = 0.24;
+/// While a session waits for the user the point grows into a dot, given as
+/// its radius, with a faint ring of glow around it and a thin one beyond,
+/// each given as its radius, the width of its line and how much of the color
+/// it takes. The echo then runs out at the thin ring's radius, so that the
+/// ring closes on it.
+const ALERT_DOT_RADIUS: f32 = 3.;
+const ALERT_GLOW: (f32, f32, f32) = (3.45, 1.35, 0.2);
+const ALERT_RING: (f32, f32, f32) = (6.5, 1., 0.23);
+/// The ruler's ticks: how many steps and a half fit in half the sidebar's
+/// width, where the first long one stands counted from the apex in steps,
+/// and how many long ones there are, every fourth tick. Long ticks are five
+/// points across the arc and short ones three.
+const TICK_STEPS: f32 = 13.5;
+const TICK_FIRST_LONG: f32 = -4.5;
 const TICK_LONG_EVERY: i32 = 4;
 const TICK_LONG_COUNT: i32 = 5;
 /// Height of the handle that marks the focused session's row on the divider.
 const SESSION_TAB_HEIGHT: f32 = 43.;
+/// The handle and the glow around it: how far each starts from the handle's
+/// left edge, how wide it is, and how bright.
+const HANDLE_COLUMNS: [(f32, f32, f32); 4] = [
+    (-3., 3., 0.28),
+    (0., 2., 1.),
+    (2., 1., 0.46),
+    (3., 3., 0.125),
+];
+/// A handle in the color of a session that waits for the user keeps its color
+/// longer near the middle than a straight fade would: this much of what the
+/// fade has lost is given back where the handle is half way out.
+const LIT_HOLD: f32 = 0.265;
 
 pub(super) fn render(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> AnyElement {
     match shell.sidebar().mode {
@@ -126,17 +160,17 @@ fn full(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> impl IntoElemen
         .border_r_1()
         .border_color(theme.sidebar_border)
         .overflow_hidden()
-        .child(identity(width, cx))
+        .child(identity(width, shell.alert(cx), cx))
         .child(navigation(shell, density, cx))
         .child(section_header(shell, density, cx))
         .child(project_list(shell, cx))
         .child(checklist_capsule(shell, cx))
-        .child(dock(shell, cx))
+        .child(dock::render(shell, width, cx))
 }
 
 /// The product's mark, name and slogan. They sit on a lighter band with a soft
 /// glow, above an arc that carries a ruler.
-fn identity(width: f32, cx: &App) -> impl IntoElement {
+fn identity(width: f32, lit: Option<Hsla>, cx: &App) -> impl IntoElement {
     let colors = shell_colors(cx);
     div()
         .id("identity")
@@ -153,7 +187,7 @@ fn identity(width: f32, cx: &App) -> impl IntoElement {
             colors.identity_band,
         ))
         .child(glow(*colors, width))
-        .child(horizon(*colors))
+        .child(horizon(*colors, lit))
         .child(
             div()
                 .relative()
@@ -285,11 +319,11 @@ fn slogan_dash(color: Hsla, fades_right: bool) -> gpui_kit::Div {
         ))
 }
 
-/// The arc under the slogan and the ticks across it.
-fn horizon(colors: ShellColors) -> impl IntoElement {
+/// The arc under the slogan and the ruler across it.
+fn horizon(colors: ShellColors, lit: Option<Hsla>) -> impl IntoElement {
     canvas(
         |bounds, _, _| bounds,
-        move |bounds, _, window, _| paint_horizon(bounds, &colors, window),
+        move |bounds, _, window, _| paint_horizon(bounds, &colors, lit, window),
     )
     // Pinned to the block: left to itself, an absolute element takes the
     // position it would have had in the flow.
@@ -297,95 +331,98 @@ fn horizon(colors: ShellColors) -> impl IntoElement {
     .inset_0()
 }
 
-fn paint_horizon(bounds: Bounds<Pixels>, colors: &ShellColors, window: &mut Window) {
-    let ink = colors.identity_arc;
+fn paint_horizon(
+    bounds: Bounds<Pixels>,
+    colors: &ShellColors,
+    lit: Option<Hsla>,
+    window: &mut Window,
+) {
+    // The block stops short of the sidebar's right border, and the arc is
+    // centred on the sidebar.
+    let half = (bounds.size.width.as_f32() + 1.) / 2.;
+    let radius = half * half / (2. * ARC_EDGE_DROP);
+    let ink = lit.unwrap_or(colors.identity_arc);
     let center = point(
-        bounds.center().x,
-        bounds.origin.y + px(ARC_APEX + ARC_RADIUS),
+        bounds.origin.x + px(half),
+        bounds.origin.y + px(ARC_APEX + radius),
     );
-    let half = bounds.size.width.as_f32() / 2.;
-    let echo = center + point(px(0.), px(ARC_ECHO));
-
-    // The echo keeps its one brightness from end to end.
-    window.paint_path(
-        circle_arc(echo, -ARC_END * half, ARC_END * half),
-        ink.opacity(ARC_LEVELS[3]),
-    );
-
-    // The arc itself steps down on both sides of the apex.
-    let edges = [0., ARC_STEPS[0], ARC_STEPS[1], ARC_STEPS[2], ARC_END];
-    for (index, alpha) in ARC_LEVELS.iter().enumerate() {
-        let (near, far) = (edges[index] * half, edges[index + 1] * half);
-        window.paint_path(circle_arc(center, near, far), ink.opacity(*alpha));
-        window.paint_path(circle_arc(center, -far, -near), ink.opacity(*alpha));
-    }
-
-    // Each tick fades with its distance from the apex: by the quarter of the
-    // half-width it is in. Long ticks are brighter than short ones.
-    let fade = [0.875, 0.625, 0.375, 0.125];
-    for (long, brightness) in [(true, 0.62), (false, 0.23)] {
-        for (group, fade) in fade.iter().enumerate() {
-            let mut ticks = PathBuilder::stroke(px(1.));
-            let mut any = false;
-            for tick in -8..=17 {
-                let offset = TICK_FIRST + TICK_STEP * tick as f32;
-                let share = offset.abs() / half;
-                let is_long = (0..TICK_LONG_EVERY * TICK_LONG_COUNT).contains(&tick)
-                    && tick % TICK_LONG_EVERY == 0;
-                if share > ARC_END || (share * 4.) as usize != group || is_long != long {
-                    continue;
-                }
-                let length = if long { 5. } else { 3. };
-                let height = (ARC_RADIUS * ARC_RADIUS - offset * offset).sqrt();
-                // Ticks point at the circle's centre, which is far below.
-                let along = point(px(offset / ARC_RADIUS), px(-height / ARC_RADIUS));
-                let on_arc = point(center.x + px(offset), center.y - px(height));
-                let half_length = along * (length / 2.);
-                ticks.move_to(on_arc - half_length);
-                ticks.line_to(on_arc + half_length);
-                any = true;
-            }
-            if any {
-                window.paint_path(
-                    ticks
-                        .build()
-                        .expect("a set of line segments is a valid path"),
-                    ink.opacity(brightness * fade),
-                );
-            }
-        }
-    }
-
-    // A bright, slightly flat point on the apex.
-    let (across, down) = (1.5, 1.3);
-    let apex = center.y - px(ARC_RADIUS);
-    let mut dot = PathBuilder::fill();
-    for step in 0..=16 {
-        let angle = std::f32::consts::TAU * step as f32 / 16.;
-        let at = point(
-            center.x + px(across * angle.cos()),
-            apex + px(down * angle.sin()),
+    let apex = point(center.x, center.y - px(radius));
+    let echo = center
+        + point(
+            px(0.),
+            px(if lit.is_some() {
+                ALERT_RING.0
+            } else {
+                ARC_ECHO
+            }),
         );
-        if step == 0 {
-            dot.move_to(at);
-        } else {
-            dot.line_to(at);
+
+    // The arc and its echo both step down on each side of the apex. Lit,
+    // they start from the strengths of the alert instead of their own.
+    let (arc, echo_base) = match lit {
+        None => (1., ARC_LEVELS[3]),
+        Some(_) => (ARC_ALERT, ECHO_ALERT),
+    };
+    let edges = [0., ARC_STEPS[0], ARC_STEPS[1], ARC_STEPS[2], ARC_END];
+    for (index, level) in ARC_LEVELS.iter().enumerate() {
+        let (near, far) = (edges[index] * half, edges[index + 1] * half);
+        for (at, base) in [(center, arc), (echo, echo_base)] {
+            let alpha = base * level;
+            window.paint_path(circle_arc(at, radius, near, far), ink.opacity(alpha));
+            window.paint_path(circle_arc(at, radius, -far, -near), ink.opacity(alpha));
         }
     }
-    dot.close();
-    window.paint_path(
-        dot.build().expect("a closed polyline is a valid path"),
-        colors.identity_name.opacity(0.24),
-    );
+
+    // While a session waits for the user the ruler has no ticks: the lines
+    // carry the color alone. Otherwise each tick is a hairline across the
+    // arc, standing on whole points so that it stays crisp, and fades
+    // steadily with its distance from the apex.
+    if lit.is_none() {
+        let step = half / TICK_STEPS;
+        for tick in -8..=17 {
+            let offset = (TICK_FIRST_LONG + tick as f32) * step;
+            let share = offset.abs() / half;
+            let long = (0..TICK_LONG_EVERY * TICK_LONG_COUNT).contains(&tick)
+                && tick % TICK_LONG_EVERY == 0;
+            if share > ARC_END {
+                continue;
+            }
+            let (length, strength) = if long { (5., 0.375) } else { (3., 0.168) };
+            let height = (radius * radius - offset * offset).sqrt();
+            let across = px((center.x + px(offset)).as_f32().floor() + 0.5);
+            let down = px((center.y - px(height)).as_f32().floor() + 0.5);
+            let mut mark = PathBuilder::stroke(px(1.));
+            mark.move_to(point(across, down - px(length / 2.)));
+            mark.line_to(point(across, down + px(length / 2.)));
+            window.paint_path(
+                mark.build().expect("a line segment is a valid path"),
+                ink.opacity(strength * (1. - share)),
+            );
+        }
+    }
+
+    // A bright point on the apex. Lit, it is a larger dot in the state's
+    // color, with a ring of glow around it and a thin one beyond.
+    match lit {
+        None => window.paint_path(
+            disc(apex, APEX_POINT_RADIUS),
+            colors.identity_name.opacity(APEX_POINT_STRENGTH),
+        ),
+        Some(color) => {
+            window.paint_path(ring(apex, ALERT_GLOW), ink.opacity(ALERT_GLOW.2));
+            window.paint_path(ring(apex, ALERT_RING), ink.opacity(ALERT_RING.2));
+            window.paint_path(disc(apex, ALERT_DOT_RADIUS), color);
+        }
+    }
 }
 
-/// The top of the circle centred at `center`, between two horizontal offsets
-/// from its apex.
-fn circle_arc(center: Point<Pixels>, from: f32, to: f32) -> Path {
+/// The top of the circle of `radius` centred at `center`, between two
+/// horizontal offsets from its apex.
+fn circle_arc(center: Point<Pixels>, radius: f32, from: f32, to: f32) -> Path {
     let mut path = PathBuilder::stroke(px(1.));
     for step in 0..=8 {
         let offset = from + (to - from) * step as f32 / 8.;
-        let height = (ARC_RADIUS * ARC_RADIUS - offset * offset).sqrt();
+        let height = (radius * radius - offset * offset).sqrt();
         let point = point(center.x + px(offset), center.y - px(height));
         if step == 0 {
             path.move_to(point);
@@ -394,6 +431,39 @@ fn circle_arc(center: Point<Pixels>, from: f32, to: f32) -> Path {
         }
     }
     path.build().expect("a polyline is a valid path")
+}
+
+/// The outline of a circle around `center`, given as its radius and the
+/// width of its line.
+fn ring(center: Point<Pixels>, (radius, width, _): (f32, f32, f32)) -> Path {
+    let mut path = PathBuilder::stroke(px(width));
+    for step in 0..=32 {
+        let angle = std::f32::consts::TAU * step as f32 / 32.;
+        let at = center + point(px(radius * angle.cos()), px(radius * angle.sin()));
+        if step == 0 {
+            path.move_to(at);
+        } else {
+            path.line_to(at);
+        }
+    }
+    path.close();
+    path.build().expect("a closed polyline is a valid path")
+}
+
+/// A filled circle around `center`.
+fn disc(center: Point<Pixels>, radius: f32) -> Path {
+    let mut path = PathBuilder::fill();
+    for step in 0..=32 {
+        let angle = std::f32::consts::TAU * step as f32 / 32.;
+        let at = center + point(px(radius * angle.cos()), px(radius * angle.sin()));
+        if step == 0 {
+            path.move_to(at);
+        } else {
+            path.line_to(at);
+        }
+    }
+    path.close();
+    path.build().expect("a closed polyline is a valid path")
 }
 
 fn navigation(shell: &AppShell, density: Density, cx: &Context<AppShell>) -> impl IntoElement {
@@ -773,6 +843,10 @@ fn session_card(
         .title
         .clone()
         .unwrap_or_else(|| t!("session.untitled").to_string());
+    // A session that needs the user names its state in the color of that
+    // state, and its tile is framed in it too.
+    let state = lamp_color(session.status, cx);
+    let attention = needs_user(session.status);
     div()
         .id(ElementId::NamedInteger(
             "session-card".into(),
@@ -817,7 +891,15 @@ fn session_card(
                 .items_center()
                 .pl(px(30.))
                 .pr(px(9.))
-                .child(agent_tile(&session.agent, 26., cx))
+                .child(agent_tile(
+                    &session.agent,
+                    26.,
+                    if attention {
+                        state.opacity(0.55)
+                    } else {
+                        colors.agent_tile_border
+                    },
+                ))
                 .child(div().w(px(8.)))
                 .child(
                     div()
@@ -867,11 +949,15 @@ fn session_card(
                                 .items_center()
                                 .pl(px(7.))
                                 .gap(px(7.))
-                                .child(super::widgets::lamp(session.status, 6., cx))
+                                .child(lamp(session.status, 6., cx))
                                 .child(mono(
                                     &status_text(session.status),
                                     11.,
-                                    colors.secondary_text,
+                                    if attention {
+                                        state
+                                    } else {
+                                        colors.secondary_text
+                                    },
                                     cx,
                                 )),
                         ),
@@ -958,96 +1044,31 @@ fn checklist_capsule(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoEleme
         .child(icon(IconName::Close, 8., theme.muted_foreground))
 }
 
-/// The one-line summary of every session, and the buttons at the very bottom.
-fn dock(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
-    let theme = cx.theme();
-    let colors = shell_colors(cx);
-    let statuses: Vec<_> = shell
-        .data()
-        .sessions()
-        .map(|session| session.status)
-        .collect();
-    let (lamp, text) = match dock::summarize(&statuses) {
-        DockSummary::AllReady => (colors.lamp_ready, t!("sidebar.all_ready").to_string()),
-        DockSummary::Running(count) => (
-            colors.lamp_running,
-            if count == 1 {
-                t!("sidebar.dock_running_one", count = count)
-            } else {
-                t!("sidebar.dock_running_other", count = count)
-            }
-            .to_string(),
-        ),
-        DockSummary::Waiting(count) => (
-            colors.lamp_waiting,
-            if count == 1 {
-                t!("sidebar.dock_waiting_one", count = count)
-            } else {
-                t!("sidebar.dock_waiting_other", count = count)
-            }
-            .to_string(),
-        ),
-    };
-    div()
-        .id("dock")
-        .test_support()
-        .aria_label(text.clone())
-        .h(px(38.))
-        .w_full()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .pl(px(13.))
-        .pr(px(14.))
-        .bg(colors.dock)
-        .border_t_1()
-        .border_color(theme.border)
-        .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(lamp))
-        .child(div().w(px(9.)))
-        .child(mono(&text, 11., colors.secondary_text, cx))
-        .child(div().flex_1())
-        .child(icon(IconName::Command, 14., colors.secondary_text))
-        .child(div().w(px(10.)))
-        .child(icon(IconName::PanelLeft, 14., colors.secondary_text))
-        .child(div().w(px(10.)))
-        .child(icon(
-            IconName::SlidersHorizontal,
-            14.,
-            colors.secondary_text,
-        ))
-}
-
 /// The handle on the divider that marks the focused session's row. The sidebar
-/// reports the row while painting, so this is one frame behind it.
+/// reports the row while painting, so this is one frame behind it. While a
+/// session waits for the user, the handle takes the color of that state.
 pub(super) fn session_tab(
     row: Option<Bounds<Pixels>>,
     sidebar_width: f32,
+    lit: Option<Hsla>,
     cx: &App,
 ) -> Option<AnyElement> {
     let row = row?;
-    let color = shell_colors(cx).session_tab;
     // The row is reported in window coordinates, while the handle sits in the
     // shell's body, which starts under the title bar.
     let top = row.center().y - px(super::title_bar::HEIGHT) - px(SESSION_TAB_HEIGHT / 2.);
-    // The handle and the glow around it: how far each starts from the
-    // handle's left edge, how wide it is, and how bright.
-    let columns = [
-        (-3., 3., 0.28),
-        (0., 2., 1.),
-        (2., 1., 0.46),
-        (3., 3., 0.125),
-    ];
-    Some(
-        div()
-            .id("session-tab")
-            .test_support()
-            .absolute()
-            .left(px(sidebar_width - 1.2))
-            .top(top)
-            .w(px(2.))
-            .h(px(SESSION_TAB_HEIGHT))
-            .children(columns.map(|(offset, width, alpha)| {
-                fading_column(color, alpha)
+    let handle = div()
+        .id("session-tab")
+        .test_support()
+        .absolute()
+        .left(px(sidebar_width - 1.2))
+        .top(top)
+        .w(px(2.))
+        .h(px(SESSION_TAB_HEIGHT));
+    Some(match lit {
+        None => handle
+            .children(HANDLE_COLUMNS.map(|(offset, width, alpha)| {
+                fading_column(shell_colors(cx).session_tab, alpha)
                     .absolute()
                     .left(px(offset))
                     .top_0()
@@ -1055,7 +1076,49 @@ pub(super) fn session_tab(
                     .h_full()
             }))
             .into_any_element(),
-    )
+        Some(color) => handle
+            .child(
+                canvas(
+                    |bounds, _, _| bounds,
+                    move |bounds, _, window, _| paint_lit_handle(bounds, color, window),
+                )
+                // As wide as the handle and the glow around it together.
+                .absolute()
+                .left(px(-3.))
+                .top_0()
+                .w(px(9.))
+                .h_full(),
+            )
+            .into_any_element(),
+    })
+}
+
+/// The handle of a session that waits for the user: the same columns as any
+/// other, painted a row at a time so that each keeps its color longer near
+/// the middle than a straight fade would.
+fn paint_lit_handle(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    let half = bounds.size.height.as_f32() / 2.;
+    // Rows of half a point keep their edges on the pixels of a 2x display.
+    for row in 0..(half * 4.) as usize {
+        let down = row as f32 * 0.5;
+        // How far out of the point of full color the row's middle is, as a
+        // share of the way to the handle's end.
+        let out = ((down + 0.25 - half).abs() - 0.5).max(0.) / (half - 0.5);
+        for (left, width, alpha) in HANDLE_COLUMNS {
+            // The canvas starts three points left of the handle.
+            let strip = Bounds::new(
+                point(bounds.origin.x + px(left + 3.), bounds.origin.y + px(down)),
+                size(px(width), px(0.5)),
+            );
+            window.paint_quad(fill(strip, color.opacity(alpha * lit_strength(out))));
+        }
+    }
+}
+
+/// How much of its color a lit handle has left, `out` of the way from the
+/// point of full color at its middle to an end.
+fn lit_strength(out: f32) -> f32 {
+    1. - out + LIT_HOLD * out * (1. - out)
 }
 
 /// A strip that is brightest in the middle and fades out toward both ends.
@@ -1104,6 +1167,7 @@ fn rail(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
         .unwrap_or_default();
     let focused = shell.data().focused.1;
     let row = shell.session_row().clone();
+    let lit = shell.alert(cx);
     div()
         .id("sidebar")
         .test_support()
@@ -1179,15 +1243,19 @@ fn rail(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
         .child(div().flex_1())
         .child(
             div()
+                .relative()
                 .h(px(38.))
                 .w_full()
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .pr(px(10.))
                 .bg(colors.dock)
-                .border_t_1()
-                .border_color(theme.border)
+                .children(lit.map(|color| dock::alert(color, splitter::RAIL_WIDTH)))
+                .when(lit.is_none(), |dock| {
+                    dock.border_t_1().border_color(theme.border)
+                })
+                .when(lit.is_some(), |dock| dock.pt(px(1.)))
+                .pr(px(10.))
                 .child(
                     div()
                         .id("rail-expand")
