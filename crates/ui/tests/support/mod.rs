@@ -53,3 +53,34 @@ pub fn open_shell_with(
     });
     (window, content.expect("the window ran its builder"))
 }
+
+/// A workspace whose names are far longer than the sidebar is wide.
+pub fn long_names() -> Snapshot {
+    let mut snapshot = Snapshot::sample();
+    snapshot.projects[0].name = "项目名称很长很长很长很长很长很长很长很长很长很长".into();
+    snapshot.projects[0].sessions[0].title =
+        Some("把导出接口补上测试，再重写文档并通知所有人这一项工作已经完成".into());
+    snapshot
+}
+
+/// A workspace that has no project yet, as on a fresh install.
+pub fn empty_workspace() -> Snapshot {
+    Snapshot {
+        projects: Vec::new(),
+        ..Snapshot::sample()
+    }
+}
+
+/// A project that was just created and has no session yet.
+pub fn project_without_sessions() -> Snapshot {
+    let mut snapshot = Snapshot::sample();
+    snapshot.projects[0].sessions.clear();
+    snapshot
+}
+
+/// A workspace whose only session waits for the user.
+pub fn waiting_workspace() -> Snapshot {
+    let mut snapshot = Snapshot::sample();
+    snapshot.projects[0].sessions[0].status = onerust_ui::placeholder::SessionStatus::Waiting;
+    snapshot
+}

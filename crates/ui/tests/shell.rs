@@ -1,7 +1,7 @@
 mod support;
 
 use gpui_kit::test::{TestEventExt as _, TestWindowExt};
-use gpui_kit::{App, AppContext as _, MouseButton, TestAppContext, Window, point, px};
+use gpui_kit::{App, AppContext as _, ElementId, MouseButton, TestAppContext, Window, point, px};
 use onerust_ui::shell::{Route, SidebarMode, SidebarWidth};
 
 use support::{DESKTOP, MINIMUM};
@@ -282,6 +282,159 @@ fn the_title_bar_follows_the_route(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(window.find("title-tab").label(), Some("[acme-api]"));
         assert!(window.find("title-system-load").visible());
+    })
+    .unwrap();
+}
+
+/// Where an element sits: top, height, left and width, in points.
+fn frame_of(window: &mut Window, id: impl Into<ElementId>) -> (f32, f32, f32, f32) {
+    let bounds = window.find(id).bounds();
+    (
+        bounds.origin.y.as_f32(),
+        bounds.size.height.as_f32(),
+        bounds.origin.x.as_f32(),
+        bounds.size.width.as_f32(),
+    )
+}
+
+#[gpui_kit::test]
+fn a_narrow_sidebar_shows_only_the_new_button_icon(cx: &mut TestAppContext) {
+    let (window, _shell) = support::open_shell(cx, DESKTOP);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        let wide = width_of(window, cx, "new-session");
+        drag_divider(window, cx, SIDEBAR, 225.);
+        let narrow = width_of(window, cx, "new-session");
+        assert!(narrow < wide - 20., "narrow {narrow}, wide {wide}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn long_names_stay_inside_the_sidebar(cx: &mut TestAppContext) {
+    let (window, _shell) = support::open_shell_with(cx, DESKTOP, support::long_names());
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let list = window.find("project-list").bounds();
+        let sidebar = window.find("sidebar").bounds();
+        let card = window
+            .find(ElementId::NamedInteger("session-card".into(), 0))
+            .bounds();
+        let updated = window
+            .find(ElementId::NamedInteger("session-updated".into(), 0))
+            .bounds();
+        // The card keeps the width of the list minus its own margins.
+        assert!(near(
+            card.size.width.as_f32(),
+            (list.size.width - px(28.)).as_f32()
+        ));
+        assert!(card.right() <= sidebar.right());
+        assert!(updated.right() <= card.right());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_empty_workspace_shows_no_session(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, _shell) = support::open_shell_with(cx, DESKTOP, support::empty_workspace());
+
+    cx.update_window(window.into(), |_, window, cx| {
+        onerust_ui::set_locale("en");
+        window.render_frame(cx);
+        assert!(window.find("sidebar").visible());
+        assert!(window.try_find("title-tab").is_none());
+        assert!(window.try_find("title-session-group").is_none());
+        assert_eq!(
+            window.find("dock").label(),
+            Some(onerust_ui::text("sidebar.all_ready").as_str())
+        );
+
+        window.click("sidebar-divider", cx);
+        assert!(near(width_of(window, cx, "sidebar"), 56.));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_dock_names_the_most_urgent_state(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, _shell) = support::open_shell_with(cx, DESKTOP, support::waiting_workspace());
+
+    cx.update_window(window.into(), |_, window, cx| {
+        onerust_ui::set_locale("en");
+        window.render_frame(cx);
+        assert_ne!(
+            window.find("dock").label(),
+            Some(onerust_ui::text("sidebar.all_ready").as_str())
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_sidebar_follows_the_measured_layout(cx: &mut TestAppContext) {
+    let (window, _shell) = support::open_shell(cx, DESKTOP);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // Where each part of the sidebar sits: top, height, left, width. The
+        // numbers are read off the reference screenshot.
+        assert_eq!(frame_of(window, "identity"), (40., 92., 0., 364.));
+        assert_eq!(frame_of(window, "navigation"), (132., 32., 0., 364.));
+        assert_eq!(frame_of(window, "section-header"), (176., 24., 0., 364.));
+        assert_eq!(
+            frame_of(window, ElementId::NamedInteger("project-card".into(), 0)),
+            (202., 69., 8., 348.)
+        );
+        assert_eq!(
+            frame_of(window, ElementId::NamedInteger("session-card".into(), 0)),
+            (272., 60., 14., 336.)
+        );
+        assert_eq!(frame_of(window, "checklist-capsule"), (940., 26., 8., 348.));
+        assert_eq!(frame_of(window, "dock"), (971., 38., 0., 364.));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_project_without_sessions_has_nothing_to_show_in_the_title_bar(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, _shell) =
+        support::open_shell_with(cx, DESKTOP, support::project_without_sessions());
+
+    cx.update_window(window.into(), |_, window, cx| {
+        onerust_ui::set_locale("en");
+        window.render_frame(cx);
+        assert_eq!(window.find("title-tab").label(), Some("[acme-api]"));
+        assert!(window.try_find("title-session-group").is_none());
+        assert!(
+            window
+                .find(ElementId::NamedInteger("project-card".into(), 0))
+                .visible()
+        );
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("session-card".into(), 0))
+                .is_none()
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_rail_grows_back_to_the_width_it_had(cx: &mut TestAppContext) {
+    let (window, shell) = support::open_shell(cx, DESKTOP);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        drag_divider(window, cx, SIDEBAR, 500.);
+        window.click("sidebar-divider", cx);
+        assert_eq!(shell.read(cx).sidebar().mode, SidebarMode::Rail);
+
+        window.click("rail-expand", cx);
+        assert_eq!(shell.read(cx).sidebar().mode, SidebarMode::Full);
+        assert!(near(width_of(window, cx, "sidebar"), 500.));
     })
     .unwrap();
 }
