@@ -168,6 +168,20 @@ fn main() {
         right_click(&mut cx, window, project(0));
         shot(&mut cx, window, dir, &format!("menu-project-{locale}"));
 
+        // The card with the focused session's quota, brought up by a press on
+        // the capsule in the title bar, with the pointer off its way to the
+        // dashboard and then on it. The session waits for the user, as in the
+        // reference, and the scene is off, so the card can be measured on it.
+        let mut cx = context();
+        let (window, view) = open(&mut cx, DESKTOP, waiting());
+        edit(&mut cx, &view, |shell, _| {
+            shell.backdrop_mut().set_preset(Preset::Off)
+        });
+        click(&mut cx, window, "title-agent");
+        shot(&mut cx, window, dir, &format!("quota-still-{locale}"));
+        hover(&mut cx, window, ElementId::from("quota-dashboard"));
+        shot(&mut cx, window, dir, &format!("quota-link-still-{locale}"));
+
         // Offscreen nothing watches the window, so the scenes hold still. Each
         // one is moved forward by hand before it is photographed.
         for (preset, name, seconds) in [

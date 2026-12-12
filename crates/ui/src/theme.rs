@@ -180,6 +180,48 @@ pub struct ShellColors {
     pub menu_hover_text: Hsla,
     /// The shadow a menu throws on what is under it.
     pub menu_shadow: Hsla,
+    /// The card with an agent's quota: its frame; what it is painted on,
+    /// and what it darkens to toward its footer; the footer with the way to
+    /// the dashboard,
+    /// the line above the footer and the rule under the agent's name; and
+    /// the shadow it throws.
+    pub quota_border: Hsla,
+    pub quota_fill: Hsla,
+    pub quota_fill_bottom: Hsla,
+    pub quota_footer: Hsla,
+    pub quota_footer_line: Hsla,
+    /// The footer is sunk into the card: the shadow along its top and along
+    /// its bottom.
+    pub quota_footer_shadow: Hsla,
+    /// The rule under the agent's name, over the middle of the card.
+    pub quota_rule: Hsla,
+    pub quota_shadow: Hsla,
+    /// What the card says: the agent's name; how long it has been running;
+    /// the window's name and when it resets; how much is left, the word
+    /// before it and the sign after it.
+    pub quota_name: Hsla,
+    pub quota_muted: Hsla,
+    pub quota_detail: Hsla,
+    pub quota_window: Hsla,
+    pub quota_figure: Hsla,
+    pub quota_label: Hsla,
+    pub quota_percent: Hsla,
+    /// How ready the agent is, as a lamp and a word: with plenty left, with
+    /// little enough to mind, with nearly none, and with nothing known.
+    pub quota_plenty: Hsla,
+    pub quota_tight: Hsla,
+    pub quota_low: Hsla,
+    pub quota_unknown: Hsla,
+    /// The bar of the window: what is left of the quota, from the color it
+    /// starts in to the color it ends in; the rest of the bar; and the dot
+    /// that marks how far the window has got.
+    pub quota_bar_from: Hsla,
+    pub quota_bar_to: Hsla,
+    pub quota_track: Hsla,
+    pub quota_marker: Hsla,
+    /// The way to the dashboard, and the same under the pointer.
+    pub quota_link: Hsla,
+    pub quota_link_hover: Hsla,
 }
 
 /// The colors of one tone, as a badge or a banner wears it.

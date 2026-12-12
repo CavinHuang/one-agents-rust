@@ -7,6 +7,7 @@ pub mod edge_strips;
 pub mod menu;
 pub mod palette;
 pub mod prefs;
+pub mod quota;
 pub mod settings;
 pub mod shortcuts;
 pub mod splitter;
@@ -38,6 +39,7 @@ use backdrop::Backdrop;
 use menu::{Menu, MenuAction, MenuEvent};
 use palette::{Palette, PaletteEvent};
 use prefs::{Locale, Prefs};
+use quota::{QuotaCard, QuotaEvent};
 use settings::{Settings, SettingsEvent};
 use shortcuts::{
     NextWaiting, OpenDashboard, OpenOverview, StartShell, TogglePalette, ToggleSettings,
@@ -84,6 +86,9 @@ pub struct AppShell {
     menu: Option<(Entity<Menu>, Subscription)>,
     /// What was chosen from the last menu.
     chosen: Option<MenuAction>,
+    /// The quota of the focused session's agent while its card is open, and
+    /// what it asks the shell for.
+    quota: Option<(Entity<QuotaCard>, Subscription)>,
     /// What the user chose in the settings.
     prefs: Prefs,
     /// The shell's own focus, so that its shortcuts work while nothing in it
@@ -119,6 +124,7 @@ impl AppShell {
             settings: None,
             menu: None,
             chosen: None,
+            quota: None,
             prefs: Prefs::default(),
             focus: cx.focus_handle(),
         }
@@ -165,6 +171,11 @@ impl AppShell {
         self.chosen
     }
 
+    /// The card with the focused session's quota, while it is open.
+    pub fn quota_card(&self) -> Option<&Entity<QuotaCard>> {
+        self.quota.as_ref().map(|(card, _)| card)
+    }
+
     /// What the user chose in the settings.
     pub fn prefs(&self) -> Prefs {
         self.prefs
@@ -175,8 +186,51 @@ impl AppShell {
     }
 
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        // The capsule the card hangs under is not on every screen.
+        self.close_quota(cx);
         self.route = route;
         cx.notify();
+    }
+
+    /// Bring the card with the focused session's quota up under the title
+    /// bar's capsule, or close it when it is up. It shows the session and its
+    /// agent as they stand.
+    fn toggle_quota(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quota.is_some() {
+            self.close_quota(cx);
+            return;
+        }
+        let Some(session) = self.data.focused_session() else {
+            return;
+        };
+        let (agent, running_for) = (session.agent.clone(), session.running_for.clone());
+        let quota = self.data.quota.clone();
+        // One thing is over the shell at a time.
+        self.close_menu(cx);
+        self.press = None;
+        let card = cx.new(|cx| QuotaCard::new(agent, running_for, quota, cx));
+        let asks = cx.subscribe_in(&card, window, |this, _, event, window, cx| {
+            this.quota_asked(event, window, cx)
+        });
+        self.quota = Some((card, asks));
+        cx.notify();
+    }
+
+    fn close_quota(&mut self, cx: &mut Context<Self>) {
+        if self.quota.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn quota_asked(&mut self, event: &QuotaEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            // The dashboard opens with the card out of the way.
+            QuotaEvent::Dashboard => {
+                self.close_quota(cx);
+                self.run(CommandId::Dashboard, window, cx);
+            }
+            QuotaEvent::Close => self.close_quota(cx),
+        }
     }
 
     /// Bring the command palette up, or close it when it is up.
@@ -187,6 +241,8 @@ impl AppShell {
         }
         // One thing is over the shell at a time.
         self.close_settings(window, cx);
+        self.close_quota(cx);
+        self.close_menu(cx);
         let palette = cx.new(|cx| Palette::new(palette::commands(self), window, cx));
         let asks = cx.subscribe_in(&palette, window, |this, _, event, window, cx| {
             this.palette_asked(event, window, cx)
@@ -273,6 +329,7 @@ impl AppShell {
     ) {
         // One thing is over the shell at a time.
         self.close_menu(cx);
+        self.close_quota(cx);
         self.press = None;
         let menu = cx.new(make);
         let asks = cx.subscribe_in(&menu, window, |this, _, event, _, cx| {
@@ -315,6 +372,8 @@ impl AppShell {
         }
         // One thing is over the shell at a time.
         self.close_palette(window, cx);
+        self.close_quota(cx);
+        self.close_menu(cx);
         let mut prefs = self.prefs;
         prefs.scene = self.backdrop.preset();
         prefs.still = self.backdrop.eco();
@@ -416,8 +475,11 @@ impl AppShell {
             agent: agent.clone(),
             status: SessionStatus::Ready,
             updated_hours_ago: 0,
+            running_for: "0h".into(),
         });
         self.data.focused = (project, sessions.len() - 1);
+        // The card shows the session that had the focus.
+        self.close_quota(cx);
         cx.notify();
     }
 
@@ -431,6 +493,8 @@ impl AppShell {
     fn next_waiting(&mut self, cx: &mut Context<Self>) {
         if let Some(focused) = dock::next_waiting(&self.data) {
             self.data.focused = focused;
+            // The card shows the session that had the focus.
+            self.close_quota(cx);
             if self.sidebar.mode == SidebarMode::Hidden {
                 self.sidebar.toggle_visibility();
             }
@@ -630,6 +694,7 @@ impl Render for AppShell {
             .size_full()
             .relative()
             .child(shell)
+            .children(self.quota.as_ref().map(|(card, _)| card.clone()))
             .children(self.settings.as_ref().map(|(settings, _)| settings.clone()))
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
     }

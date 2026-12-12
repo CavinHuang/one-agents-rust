@@ -139,7 +139,7 @@ fn center(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
 
 /// The focused agent and its quota in one capsule. A session that needs the
 /// user names its state instead of its quota, in the color of that state.
-fn session_group(session: &Session, quota: &Quota, cx: &App) -> impl IntoElement {
+fn session_group(session: &Session, quota: &Quota, cx: &Context<AppShell>) -> impl IntoElement {
     let theme = cx.theme();
     let colors = shell_colors(cx);
     let state = widgets::lamp_color(session.status, cx);
@@ -189,6 +189,7 @@ fn session_group(session: &Session, quota: &Quota, cx: &App) -> impl IntoElement
                         .min_w(px(AGENT_LEAST))
                         .pl(px(14.))
                         .pr(px(9.5))
+                        .cursor_pointer()
                         // The agent's color is strongest at the left end.
                         .bg(horizontal(
                             session.agent.glow.opacity(0.3),
@@ -211,7 +212,9 @@ fn session_group(session: &Session, quota: &Quota, cx: &App) -> impl IntoElement
                                 FontWeight::MEDIUM,
                                 state,
                             ))
-                        }),
+                        })
+                        // Either half of the capsule brings up the quota.
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_quota(window, cx))),
                 )
                 .when(!attention, move |inner| {
                     inner
@@ -232,7 +235,7 @@ fn session_group(session: &Session, quota: &Quota, cx: &App) -> impl IntoElement
 
 /// The agent's quota: a ring, the window it is measured in, how much of it is
 /// used and when it resets.
-fn quota_half(quota: &Quota, cx: &App) -> impl IntoElement {
+fn quota_half(quota: &Quota, cx: &Context<AppShell>) -> impl IntoElement {
     let theme = cx.theme();
     let colors = shell_colors(cx);
     div()
@@ -242,11 +245,12 @@ fn quota_half(quota: &Quota, cx: &App) -> impl IntoElement {
         .items_center()
         .h_full()
         .min_w(px(AGENT_LEAST + 1.))
+        .cursor_pointer()
         .pl(px(11.))
         .pr(px(18.))
         .pt(px(1.))
         .child(div().id("title-ring").test_support().child(ring(
-            f32::from(quota.used_percent) / 100.,
+            f32::from(quota.remaining_percent.unwrap_or(0)) / 100.,
             colors.lamp_waiting,
             colors.ring_track,
             15.,
@@ -262,7 +266,9 @@ fn quota_half(quota: &Quota, cx: &App) -> impl IntoElement {
         ))
         .child(div().w(px(7.)))
         .child(figure(
-            &format!("{}%", quota.used_percent),
+            &quota
+                .remaining_percent
+                .map_or_else(|| "—".to_string(), |left| format!("{}%", left)),
             11.,
             FontWeight::BOLD,
             colors.lamp_waiting,
@@ -276,6 +282,7 @@ fn quota_half(quota: &Quota, cx: &App) -> impl IntoElement {
             colors.quota_reset,
             cx,
         ))
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_quota(window, cx)))
 }
 
 /// A one-point line along the top of the capsule: transparent at both ends

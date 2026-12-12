@@ -158,6 +158,7 @@ mod tests {
             },
             status,
             updated_hours_ago: 0,
+            running_for: "0h".into(),
         }
     }
 

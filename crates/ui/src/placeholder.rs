@@ -113,6 +113,8 @@ pub struct Session {
     pub status: SessionStatus,
     /// Hours since the session last changed.
     pub updated_hours_ago: u32,
+    /// How long the session has been running, already formatted.
+    pub running_for: String,
 }
 
 /// A folder the user works in, with the sessions opened for it.
@@ -124,14 +126,50 @@ pub struct Project {
     pub sessions: Vec<Session>,
 }
 
-/// How much of an account's quota is used.
+/// How much quota an agent has left, which decides how ready it is to be
+/// given work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    /// Every window has more than twice the threshold left.
+    Plenty,
+    /// A window has at most twice the threshold left.
+    Tight,
+    /// A window has at most the threshold left.
+    Low,
+    /// Nothing is known of the quota.
+    Unknown,
+}
+
+/// How much of an account's quota is left in one of its windows.
 #[derive(Debug, Clone)]
 pub struct Quota {
     /// Name of the quota window, such as `7d`.
     pub window: String,
-    pub used_percent: u8,
+    /// How much of the window's quota is left. `None` when nothing is known.
+    pub remaining_percent: Option<u8>,
     /// Time left until the window resets, already formatted.
     pub resets_in: String,
+    /// When the window resets, as a clock reads it.
+    pub resets_at: String,
+    /// How much of the window has passed. `None` when nothing is known.
+    pub elapsed_percent: Option<u8>,
+}
+
+impl Quota {
+    /// The share of a window below which it counts as used up.
+    pub const LOW_BELOW: u8 = 20;
+
+    /// How ready the agent is, by how much is left of the window: plenty
+    /// while more than twice [`Self::LOW_BELOW`] is left, tight down to that
+    /// share, and low under it. Nothing known is not plenty.
+    pub fn availability(&self) -> Availability {
+        match self.remaining_percent {
+            None => Availability::Unknown,
+            Some(left) if left <= Self::LOW_BELOW => Availability::Low,
+            Some(left) if left <= Self::LOW_BELOW * 2 => Availability::Tight,
+            Some(_) => Availability::Plenty,
+        }
+    }
 }
 
 /// Load of the machine the agents run on.
@@ -170,14 +208,17 @@ impl Snapshot {
                     agent: agents[0].clone(),
                     status: SessionStatus::Ready,
                     updated_hours_ago: 23,
+                    running_for: "1d0h".into(),
                 }],
             }],
             agents,
             focused: (0, 0),
             quota: Quota {
                 window: "7d".into(),
-                used_percent: 62,
-                resets_in: "4d10h".into(),
+                remaining_percent: Some(62),
+                resets_in: "4d9h".into(),
+                resets_at: "12/15 08:41".into(),
+                elapsed_percent: Some(38),
             },
             system: SystemLoad {
                 cpu_percent: 22,
@@ -210,5 +251,33 @@ impl Snapshot {
         self.projects
             .iter()
             .flat_map(|project| project.sessions.iter())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quota(left: Option<u8>) -> Quota {
+        Quota {
+            window: String::new(),
+            remaining_percent: left,
+            resets_in: String::new(),
+            resets_at: String::new(),
+            elapsed_percent: None,
+        }
+    }
+
+    #[test]
+    fn how_ready_an_agent_is_follows_what_is_left_of_its_window() {
+        assert_eq!(quota(Some(100)).availability(), Availability::Plenty);
+        assert_eq!(quota(Some(41)).availability(), Availability::Plenty);
+        // Twice the threshold still counts as tight, and the threshold
+        // itself as low.
+        assert_eq!(quota(Some(40)).availability(), Availability::Tight);
+        assert_eq!(quota(Some(21)).availability(), Availability::Tight);
+        assert_eq!(quota(Some(20)).availability(), Availability::Low);
+        assert_eq!(quota(Some(0)).availability(), Availability::Low);
+        assert_eq!(quota(None).availability(), Availability::Unknown);
     }
 }
