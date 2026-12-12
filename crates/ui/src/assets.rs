@@ -13,7 +13,9 @@ icon_assets!(
         RotateCcwClock,
         SlidersHorizontal,
         SlidersVertical,
-        Sparkles
+        Sparkles,
+        X,
+        Zap
     ]
 );
 

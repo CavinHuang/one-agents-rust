@@ -2,7 +2,8 @@
 //! Mounts the shell in a headless window the way the binary does.
 use gpui_kit::base::Root;
 use gpui_kit::{AppContext as _, Entity, Pixels, Size, TestAppContext, WindowHandle, px, size};
-use std::sync::{Mutex, MutexGuard};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use onerust_ui::{placeholder::Snapshot, shell::AppShell, theme};
 
@@ -13,13 +14,50 @@ pub const MINIMUM: Size<Pixels> = size(px(960.), px(600.));
 
 /// The interface language is one process-wide setting, so tests that read
 /// labels or switch it take turns instead of interfering.
-static LANGUAGE: Mutex<()> = Mutex::new(());
+static LANGUAGE: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static HELD: Cell<usize> = const { Cell::new(0) };
+}
 
-/// Hold this for as long as a test reads labels or switches the language.
-pub fn lock_language() -> MutexGuard<'static, ()> {
-    LANGUAGE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+/// Held while a test reads labels or switches the language. Drop it when
+/// done.
+pub struct Language(());
+
+impl Drop for Language {
+    fn drop(&mut self) {
+        HELD.with(|held| {
+            held.set(held.get() - 1);
+            if held.get() == 0 {
+                LANGUAGE.store(false, Ordering::Release);
+            }
+        })
+    }
+}
+
+/// Hold this for as long as a test reads labels or switches the language. The
+/// language is one for the whole process: a test that switches it moves what
+/// every other test's window shows, and a test that clicks anything in the
+/// settings may switch it back. So a test that opens the settings holds this
+/// for its whole run, not only around the labels it reads. A test that holds
+/// it can take it again, as a helper of its does.
+pub fn lock_language() -> Language {
+    HELD.with(|held| {
+        if held.get() == 0 {
+            while LANGUAGE
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                std::thread::yield_now();
+            }
+        }
+        held.set(held.get() + 1);
+    });
+    Language(())
+}
+
+/// Whether the test's thread holds the language.
+pub fn language_locked() -> bool {
+    HELD.with(|held| held.get() > 0)
 }
 
 /// Initialize the library, the theme and the shortcuts exactly as the

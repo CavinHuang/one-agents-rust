@@ -39,6 +39,59 @@ pub fn agents() -> Vec<Agent> {
     .collect()
 }
 
+/// What the detection of an agent's command line found on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Detection {
+    /// It is installed and signed in: the version it reports, how many
+    /// sessions use it, whether another account can be added, and the key of
+    /// what to keep in mind about it, when there is something.
+    Installed {
+        version: &'static str,
+        live: usize,
+        accounts: bool,
+        note_key: Option<&'static str>,
+    },
+    /// It was not found. `configured` says a configuration folder of it
+    /// exists, ready to be taken over.
+    Missing { configured: bool },
+}
+
+/// What the sample pretends the detection found, for each agent before the
+/// plain shell.
+pub fn detections() -> Vec<Detection> {
+    vec![
+        Detection::Installed {
+            version: "1.5.27",
+            live: 1,
+            accounts: false,
+            note_key: Some("settings.agents_single_account"),
+        },
+        Detection::Installed {
+            version: "0.172.0",
+            live: 0,
+            accounts: true,
+            note_key: None,
+        },
+        Detection::Installed {
+            version: "2.1.71",
+            live: 0,
+            accounts: true,
+            note_key: None,
+        },
+        Detection::Missing { configured: true },
+        Detection::Missing { configured: false },
+    ]
+}
+
+/// The address the sample pretends the system proxy is at.
+pub const DETECTED_PROXY: &str = "http://127.0.0.1:7890";
+/// How many diagnostic reports the sample pretends there are.
+pub const DIAGNOSTIC_REPORTS: usize = 2;
+/// Where the application keeps its data on this machine.
+pub const DATA_DIR: &str = "~/Library/Application Support/OneRust";
+/// When the sample pretends the agents were last detected, as a clock reads it.
+pub const DETECTED_AT: &str = "14:05:32";
+
 /// An agent the user can start a session with.
 #[derive(Debug, Clone)]
 pub struct Agent {

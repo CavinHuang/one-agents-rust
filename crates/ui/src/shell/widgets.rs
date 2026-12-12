@@ -5,8 +5,8 @@ use rust_i18n::t;
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Bounds, Div, FontWeight, Hsla, Path, PathBuilder, Pixels, Point, Styled, canvas, div,
-    fill, point, prelude::*, px, size, white,
+    App, Bounds, Div, FontWeight, Hsla, PaintQuad, Path, PathBuilder, Pixels, Point, Styled,
+    Window, canvas, div, fill, point, prelude::*, px, size, white,
 };
 
 use crate::{
@@ -39,6 +39,9 @@ pub(super) fn mono_weight(text: &str, size: f32, weight: FontWeight, color: Hsla
         .text_color(color)
         .child(text.to_string())
 }
+
+/// How much of the shell shows through the veil a popover lays over it.
+pub(super) const VEIL: f32 = 0.44;
 
 /// A fill that runs from `from` at the left edge to `to` at the right.
 pub(super) fn horizontal(from: Hsla, to: Hsla) -> gpui_kit::Background {
@@ -313,3 +316,49 @@ fn arc(center: Point<Pixels>, radius: Pixels, start: f32, end: f32, width: f32) 
     }
     path.build().expect("a polyline is a valid path")
 }
+
+/// The frame of a panel with corners of `radius`: a rounded border around its
+/// fill, with the line along the top at its brightest over the middle of the
+/// panel and fading from there to both ends. What goes inside the panel is
+/// painted after it.
+pub(super) fn paint_frame(
+    bounds: Bounds<Pixels>,
+    frame: [Hsla; 3],
+    radius: f32,
+    window: &mut Window,
+) {
+    let [fill_color, border, sheen] = frame;
+    window.paint_quad(fill(bounds, border).corner_radii(px(radius)));
+    window.paint_quad(
+        fill(bounds.dilate(-px(FRAME_BORDER)), fill_color).corner_radii(px(radius - FRAME_BORDER)),
+    );
+    // Within the first point of the frame a rounded corner has already
+    // turned, this far in from the side.
+    let corner =
+        radius - (radius * radius - (radius - FRAME_BORDER) * (radius - FRAME_BORDER)).sqrt();
+    let middle = bounds.origin.x + bounds.size.width / 2.;
+    let from = middle - px(SHEEN_PLATEAU);
+    let to = middle + px(SHEEN_PLATEAU);
+    let mut strip = |from: Pixels, to: Pixels, background: gpui_kit::Background| {
+        let quad: PaintQuad = fill(
+            Bounds::new(
+                point(from, bounds.origin.y),
+                size(to - from, px(FRAME_BORDER)),
+            ),
+            white(),
+        );
+        window.paint_quad(PaintQuad { background, ..quad });
+    };
+    strip(
+        bounds.origin.x + px(corner),
+        from,
+        horizontal(border, sheen),
+    );
+    strip(from, to, sheen.into());
+    strip(to, bounds.right() - px(corner), horizontal(sheen, border));
+}
+
+/// The thickness of a panel's frame.
+const FRAME_BORDER: f32 = 1.;
+/// How far on each side of the middle the line along the top keeps its color.
+const SHEEN_PLATEAU: f32 = 22.;

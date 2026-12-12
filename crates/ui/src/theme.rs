@@ -3,6 +3,8 @@ use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Global, Hsla};
 use serde::Deserialize;
 
+use crate::shell::backdrop::Preset;
+
 /// The theme file, compiled into the binary.
 pub const DARK_THEME: &str = include_str!("../themes/onerust-dark.json");
 
@@ -162,6 +164,127 @@ pub struct ShellColors {
     pub palette_dot: Hsla,
 }
 
+/// The colors of one tone, as a badge or a banner wears it.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+pub struct Tone {
+    /// What it is painted on: clear for an outline.
+    pub fill: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+}
+
+/// Colors of the settings dialog and its controls.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub struct SettingsColors {
+    /// The column of tabs on the left, and the cards of the sections.
+    pub fill: Hsla,
+    /// The band above the sections, with the name of the tab.
+    pub header: Hsla,
+    /// Behind the sections.
+    pub body: Hsla,
+    /// The frame of the dialog: its line at the sides and at both ends of the
+    /// top, the upper and the lower strip of the line along the top over the
+    /// middle of the dialog, and the shadow under the rule below the band.
+    pub frame: Hsla,
+    pub under: Hsla,
+    pub sheen: Hsla,
+    pub shadow: Hsla,
+    /// The column's right edge, and the rule under the band and the rules
+    /// between a section's rows.
+    pub divider: Hsla,
+    pub rule: Hsla,
+    /// The line along the right of the pane the sections are in, and the
+    /// start of it.
+    pub rail: Hsla,
+    pub rail_head: Hsla,
+    /// The frame of a card, and of a tile of a scene on it.
+    pub card: Hsla,
+    pub tile: Hsla,
+    /// The frame of a chip, a segment or a step that is not the one chosen,
+    /// and of the one chosen among the segments of a row.
+    pub choice_border: Hsla,
+    pub segment_border: Hsla,
+    /// A title or a label, in white; a name under a picture, in a light gray;
+    /// what a chip that is not chosen says; a description or a note.
+    pub text: Hsla,
+    pub label: Hsla,
+    pub muted: Hsla,
+    pub faint: Hsla,
+    /// A switch that is on, the main button and the icon before a title; and
+    /// what is written on it, beside it and on the button.
+    pub accent: Hsla,
+    pub accent_text: Hsla,
+    pub on_accent: Hsla,
+    /// The tab, chip or segment that is chosen.
+    pub selected_fill: Hsla,
+    pub selected_border: Hsla,
+    /// A button: what it is painted on, its frame and its label.
+    pub button_fill: Hsla,
+    pub button_border: Hsla,
+    pub button_text: Hsla,
+    /// A button that stands out a little: what it is painted on and its frame.
+    pub outline_fill: Hsla,
+    pub outline_border: Hsla,
+    /// The less and the more of a stepper, and what is drawn on them.
+    pub step_fill: Hsla,
+    pub step_text: Hsla,
+    /// A field to type in or choose from.
+    pub field_fill: Hsla,
+    pub field_border: Hsla,
+    /// A switch that is off: its track, its frame, and in both states the
+    /// knob with the ring that sets it off from the track.
+    pub track: Hsla,
+    pub track_border: Hsla,
+    pub knob: Hsla,
+    pub knob_ring: Hsla,
+    /// Badges and banners by what they say.
+    pub ok: Tone,
+    pub info: Tone,
+    pub neutral: Tone,
+    pub missing: Tone,
+    /// The banner in an agent's row for a folder that waits to be taken
+    /// over, and the button in it.
+    pub banner: Tone,
+    pub banner_button: Tone,
+    /// A card of a theme, and the little picture of the theme on it.
+    pub theme_card: Hsla,
+    pub preview: Hsla,
+    /// The card at the bottom of the column: a fill that runs from its left
+    /// edge to its right one, with its frame and the version written on it.
+    pub about_from: Hsla,
+    pub about_to: Hsla,
+    pub about_border: Hsla,
+    pub about_text: Hsla,
+    /// The cards of the scenes in the Appearance tab.
+    pub scenes: SceneTints,
+}
+
+/// The colors of the cards of the scenes: the fill from the left edge of the
+/// card to its right, and the icon on it.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub struct SceneTints {
+    pub rainy: [Hsla; 3],
+    pub fireflies: [Hsla; 3],
+    pub starfall: [Hsla; 3],
+    pub bokeh: [Hsla; 3],
+}
+
+impl SceneTints {
+    /// The colors of the card of `preset`: the fill from the left edge of
+    /// the card to its right, and the icon on it.
+    pub fn get(self, preset: Preset, plain: Hsla) -> [Hsla; 3] {
+        match preset {
+            Preset::Off => [plain; 3],
+            Preset::Rainy => self.rainy,
+            Preset::Fireflies => self.fireflies,
+            Preset::Starfall => self.starfall,
+            Preset::Bokeh => self.bokeh,
+        }
+    }
+}
+
 struct Palette(&'static ShellColors);
 
 impl Global for Palette {}
@@ -169,6 +292,15 @@ impl Global for Palette {}
 /// The shell's colors. Call [`init`] first.
 pub fn shell_colors(cx: &App) -> &'static ShellColors {
     cx.global::<Palette>().0
+}
+
+struct Studio(&'static SettingsColors);
+
+impl Global for Studio {}
+
+/// The settings dialog's colors. Call [`init`] first.
+pub fn settings_colors(cx: &App) -> &'static SettingsColors {
+    cx.global::<Studio>().0
 }
 
 /// Load the dark theme, make it the active one and publish the shell colors.
@@ -187,5 +319,8 @@ pub fn init(cx: &mut App) {
         serde_json::from_str(DARK_THEME).expect("themes/onerust-dark.json is a valid theme file");
     let shell = serde_json::from_value(file["shell"].clone())
         .expect("themes/onerust-dark.json has shell colors");
+    let settings = serde_json::from_value(file["settings"].clone())
+        .expect("themes/onerust-dark.json has settings colors");
     cx.set_global(Palette(Box::leak(Box::new(shell))));
+    cx.set_global(Studio(Box::leak(Box::new(settings))));
 }

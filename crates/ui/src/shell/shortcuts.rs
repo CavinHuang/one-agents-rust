@@ -6,11 +6,15 @@ pub use super::dock::NEXT_WAITING_KEY;
 
 /// The shortcuts run from anything inside the shell.
 pub const CONTEXT: &str = "AppShell";
+/// The context of the settings dialog, which stands outside the shell's and
+/// takes the keys while it is open.
+pub const SETTINGS_CONTEXT: &str = "Settings";
 
 gpui_kit::actions!(
     shortcuts,
     [
         TogglePalette,
+        ToggleSettings,
         NextWaiting,
         ToggleSidebar,
         OpenDashboard,
@@ -19,6 +23,8 @@ gpui_kit::actions!(
     ]
 );
 
+/// The key that opens the settings, as a key cap writes it.
+pub const SETTINGS_KEY: &str = "\u{2318},";
 pub const DASHBOARD_KEY: &str = "\u{2318}D";
 pub const OVERVIEW_KEY: &str = "\u{2318}M";
 pub const SIDEBAR_KEY: &str = "\u{2318}B";
@@ -29,6 +35,9 @@ pub fn init(cx: &mut App) {
     let context = Some(CONTEXT);
     cx.bind_keys([
         KeyBinding::new("cmd-k", TogglePalette, context),
+        // The key opens the settings from the shell and closes them from inside.
+        KeyBinding::new("cmd-,", ToggleSettings, context),
+        KeyBinding::new("cmd-,", ToggleSettings, Some(SETTINGS_CONTEXT)),
         KeyBinding::new("cmd-.", NextWaiting, context),
         KeyBinding::new("cmd-b", ToggleSidebar, context),
         KeyBinding::new("cmd-d", OpenDashboard, context),

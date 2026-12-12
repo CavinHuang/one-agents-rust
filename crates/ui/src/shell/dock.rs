@@ -175,11 +175,19 @@ pub(super) fn render(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> im
         .child(div().w(px(10.)))
         .child(icon(IconName::PanelLeft, 14., colors.secondary_text))
         .child(div().w(px(10.)))
-        .child(icon(
-            IconName::SlidersHorizontal,
-            14.,
-            colors.secondary_text,
-        ))
+        .child(
+            div()
+                .id("dock-settings")
+                .test_support()
+                .aria_label(t!("dock.settings").to_string())
+                .cursor_pointer()
+                .child(icon(
+                    IconName::SlidersHorizontal,
+                    14.,
+                    colors.secondary_text,
+                ))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
+        )
 }
 
 /// The dock's message while a session waits for the user: a capsule in the

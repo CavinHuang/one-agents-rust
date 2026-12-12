@@ -4,24 +4,29 @@
 //! Nothing appears on screen: the window is opened offscreen and read back from
 //! the graphics device. Run from the workspace root:
 //!
-//! cargo run -p onerust-ui --example screenshots -- <output directory>
+//! cargo run -p onerust-ui --example screenshots -- <output directory> [prefix]
 
 use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
 
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, HeadlessAppContext, Pixels, Size,
-    WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Context, ElementId, Entity, HeadlessAppContext,
+    Pixels, ScrollDelta, Size, WindowBounds, WindowOptions, point, px, size,
 };
 
 use onerust_ui::{
     assets,
     placeholder::{SessionStatus, Snapshot},
-    shell::{AppShell, Preset},
+    shell::{AppShell, Preset, settings::Tab},
     theme,
 };
 
 // These repeat the same-named constants in `crates/ui/tests/support/mod.rs`; an example cannot import the test support module, so they must change together.
+// The shots to take: those whose name begins with the given text, or all.
+thread_local! {
+    static ONLY: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
 /// The window the reference screenshots were taken in.
 const DESKTOP: Size<Pixels> = size(px(1826.), px(1009.));
 /// The smallest window the application allows.
@@ -33,6 +38,8 @@ fn main() {
     let dir = std::env::args().nth(1).expect("an output directory");
     let dir = Path::new(&dir);
     std::fs::create_dir_all(dir).expect("the output directory can be created");
+    // Only the shots whose name begins with this, when it is given.
+    ONLY.with(|only| *only.borrow_mut() = std::env::args().nth(2));
 
     for locale in ["zh-CN", "en"] {
         onerust_ui::set_locale(locale);
@@ -112,6 +119,37 @@ fn main() {
             dir,
             &format!("palette-query-still-{locale}"),
         );
+
+        // The settings, brought up by their key: each tab from the top, and
+        // the two tabs that are taller than their window as far down as they
+        // go.
+        let mut cx = context();
+        let (window, _view) = open(&mut cx, DESKTOP, Snapshot::sample());
+        press(&mut cx, window, "cmd-,");
+        shot(
+            &mut cx,
+            window,
+            dir,
+            &format!("settings-appearance-{locale}"),
+        );
+        scroll(&mut cx, window);
+        shot(
+            &mut cx,
+            window,
+            dir,
+            &format!("settings-appearance-end-{locale}"),
+        );
+        click(&mut cx, window, tab(Tab::General));
+        shot(&mut cx, window, dir, &format!("settings-general-{locale}"));
+        scroll(&mut cx, window);
+        shot(
+            &mut cx,
+            window,
+            dir,
+            &format!("settings-general-end-{locale}"),
+        );
+        click(&mut cx, window, tab(Tab::Agents));
+        shot(&mut cx, window, dir, &format!("settings-agents-{locale}"));
 
         // Offscreen nothing watches the window, so the scenes hold still. Each
         // one is moved forward by hand before it is photographed.
@@ -266,9 +304,30 @@ fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
     }
 }
 
-fn click(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: &'static str) {
+fn click(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
+    let id = id.into();
     cx.update_window(window, |_, window, cx| window.click(id, cx))
         .unwrap();
+}
+
+/// A tab of the settings, in the window.
+fn tab(tab: Tab) -> ElementId {
+    ElementId::NamedInteger("settings-tab".into(), tab as u64)
+}
+
+/// Turn the wheel over whatever is under the pointer until it can scroll no
+/// further.
+fn scroll(cx: &mut HeadlessAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, window, cx| {
+        for _ in 0..40 {
+            window.scroll(
+                "settings-sections",
+                ScrollDelta::Pixels(point(px(0.), px(100.))),
+                cx,
+            );
+        }
+    })
+    .unwrap();
 }
 
 /// Press a key combination in the window, as `cmd-k` writes it.
@@ -287,6 +346,13 @@ fn type_text(cx: &mut HeadlessAppContext, window: AnyWindowHandle, text: &str) {
 fn shot(cx: &mut HeadlessAppContext, window: AnyWindowHandle, dir: &Path, name: &str) {
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
+    if ONLY.with(|only| {
+        only.borrow()
+            .as_deref()
+            .is_some_and(|only| !name.starts_with(only))
+    }) {
+        return;
+    }
     let image = cx.capture_screenshot(window).expect("offscreen rendering");
     let path = dir.join(format!("{name}.png"));
     image.save(&path).expect("the screenshot can be written");

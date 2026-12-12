@@ -172,5 +172,86 @@
     "palette_cap_fill": "#2a2c33",
     "palette_cap_text": "#d2d5da",
     "palette_dot": "#66686f"
+  },
+  "settings": {
+    "fill": "#252733",
+    "header": "#232530",
+    "body": "#232530",
+    "frame": "#4f515d",
+    "under": "#4b4d58",
+    "sheen": "#5d5f6b",
+    "shadow": "#1f212d",
+    "divider": "#41434f",
+    "rule": "#363844",
+    "rail": "#252734",
+    "rail_head": "#2c252d",
+    "card": "#3d3f4a",
+    "tile": "#3a3b47",
+    "choice_border": "#363845",
+    "segment_border": "#a49ec2",
+    "text": "#ffffff",
+    "label": "#bfc0c8",
+    "muted": "#b1b3b9",
+    "faint": "#a1a3ab",
+    "accent": "#cba8fa",
+    "accent_text": "#c9bce8",
+    "on_accent": "#241a33",
+    "selected_fill": "#463f5e",
+    "selected_border": "#66627e",
+    "button_fill": "#48435f",
+    "button_border": "#56525f",
+    "button_text": "#f2f4fa",
+    "outline_fill": "#303548",
+    "outline_border": "#565a6e",
+    "step_fill": "#4b4362",
+    "step_text": "#efe6ff",
+    "field_fill": "#282a36",
+    "field_border": "#3a3c48",
+    "track": "#2a2c3a",
+    "track_border": "#46485a",
+    "knob": "#221a3a",
+    "knob_ring": "#cdc7e2",
+    "ok": {
+      "fill": "#214a33",
+      "border": "#42605a",
+      "text": "#7fdca2"
+    },
+    "info": {
+      "fill": "#32444e",
+      "border": "#3d515a",
+      "text": "#96c9cd"
+    },
+    "neutral": {
+      "fill": "#2f303c",
+      "border": "#3f3f4b",
+      "text": "#8e8e98"
+    },
+    "missing": {
+      "fill": "#2b2b37",
+      "border": "#3c3d4a",
+      "text": "#a2a2ac"
+    },
+    "banner": {
+      "fill": "#293738",
+      "border": "#41514f",
+      "text": "#7fdca0"
+    },
+    "banner_button": {
+      "fill": "#26593a",
+      "border": "#466e58",
+      "text": "#7fdca0"
+    },
+    "theme_card": "#1b1b27",
+    "preview": "#1e202d",
+    "about_from": "#333c51",
+    "about_to": "#293042",
+    "about_border": "#444c5b",
+    "about_text": "#8fa3c4",
+    "scenes": {
+      "rainy": ["#2c2b3d", "#39374e", "#c4b5e8"],
+      "fireflies": ["#282a35", "#3e4245", "#d4dd7a"],
+      "starfall": ["#2c2a38", "#3f3a4a", "#e6a6c8"],
+      "bokeh": ["#2b2c39", "#3a3541", "#e8b07a"]
+    }
   }
 }

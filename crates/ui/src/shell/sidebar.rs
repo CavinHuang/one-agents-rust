@@ -279,7 +279,7 @@ fn band(top: f32, height: f32, color: Hsla) -> gpui_kit::Div {
 
 /// The product's mark: a rounded tile in its two colors, named by the first
 /// letter of its name.
-fn brand_mark(size: f32, cx: &App) -> gpui_kit::Div {
+pub(super) fn brand_mark(size: f32, cx: &App) -> gpui_kit::Div {
     let theme = cx.theme();
     let colors = shell_colors(cx);
     div()
@@ -1271,7 +1271,17 @@ fn rail(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_rail(cx))),
                 )
                 .child(div().flex_1())
-                .child(icon(IconName::SlidersVertical, 14., colors.secondary_text)),
+                .child(
+                    div()
+                        .id("rail-settings")
+                        .test_support()
+                        .aria_label(t!("dock.settings").to_string())
+                        .cursor_pointer()
+                        .child(icon(IconName::SlidersVertical, 14., colors.secondary_text))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)),
+                        ),
+                ),
         )
 }
 

@@ -3,16 +3,16 @@
 //! move the highlight and Enter runs what it is on. It closes on Escape, on a
 //! click outside and once a command ran.
 use gpui_kit::assets::IconName;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, ElementId, Entity, EventEmitter, Focusable as _,
-    FontWeight, Hsla, InteractiveElement, MouseButton, PaintQuad, ParentElement, Pixels, Render,
-    ScrollEvent, Styled, Subscription, TestSupportExt as _, Window, canvas, div, fill, point,
-    prelude::*, px, size, white,
+    AnyElement, App, Context, Div, ElementId, Entity, EventEmitter, Focusable as _, FontWeight,
+    Hsla, InteractiveElement, MouseButton, ParentElement, Render, ScrollEvent, Styled,
+    Subscription, TestSupportExt as _, Window, canvas, div, prelude::*, px,
 };
 use rust_i18n::t;
 
-use super::widgets::{horizontal, icon, initial, label, mono};
+use super::widgets::{VEIL, icon, initial, label, mono, paint_frame};
 use super::{AppShell, Preset, SidebarMode, shortcuts};
 use crate::{placeholder::SHELL, theme::shell_colors};
 
@@ -51,9 +51,6 @@ const BAR_TOP: f32 = 1.5;
 const BAR_HEIGHT: f32 = 36.5;
 const BAR_SIDE: f32 = 8.;
 const BAR_RADIUS: f32 = 8.;
-/// The line along the top of the frame is at its brightest over the middle
-/// of the palette and fades from there to both ends.
-const SHEEN_PLATEAU: f32 = 22.;
 /// What a row keeps between its parts: the room before the group's name, the
 /// mark's box, and the space after it, after the name and before the key cap.
 const HEADING_INSET: f32 = 17.9;
@@ -96,6 +93,7 @@ pub enum CommandId {
     Agent(usize),
     Dashboard,
     Overview,
+    Settings,
     ToggleSidebar,
     ToggleRail,
     NextWaiting,
@@ -205,6 +203,13 @@ pub fn commands(shell: &AppShell) -> Vec<Command> {
         t!("palette.next_waiting_sub").to_string(),
         Some(shortcuts::NEXT_WAITING_KEY),
         IconName::Bell,
+    );
+    add(
+        CommandId::Settings,
+        t!("palette.settings").to_string(),
+        t!("palette.settings_sub").to_string(),
+        Some(shortcuts::SETTINGS_KEY),
+        IconName::Settings,
     );
     for (preset, icon) in [
         (Preset::Rainy, IconName::CloudRain),
@@ -505,6 +510,7 @@ impl Render for Palette {
             self.filter(&query);
         }
         let colors = shell_colors(cx);
+        let veil = cx.theme().background.opacity(VEIL);
         // The list takes what its rows need, up to its own limit and to what
         // the window leaves between the field and the hints.
         let room = (window.bounds().size.height.as_f32()
@@ -542,6 +548,7 @@ impl Render for Palette {
             .test_support()
             .absolute()
             .inset_0()
+            .bg(veil)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close(cx)),
@@ -559,7 +566,7 @@ impl Render for Palette {
                     .child(
                         canvas(
                             |bounds, _, _| bounds,
-                            move |bounds, _, window, _| paint_frame(bounds, frame, window),
+                            move |bounds, _, window, _| paint_frame(bounds, frame, RADIUS, window),
                         )
                         .absolute()
                         .inset_0(),
@@ -875,35 +882,6 @@ fn cap(key: &str, cx: &App) -> Div {
         .border_color(colors.palette_cap_border)
         .bg(colors.palette_cap_fill)
         .child(mono(key, 10., colors.palette_cap_text, cx))
-}
-
-/// The panel's frame: a rounded border around its fill, with the line along
-/// the top at its brightest over the middle and fading to both ends.
-fn paint_frame(bounds: Bounds<Pixels>, frame: [Hsla; 3], window: &mut Window) {
-    let [fill_color, border, sheen] = frame;
-    window.paint_quad(fill(bounds, border).corner_radii(px(RADIUS)));
-    window
-        .paint_quad(fill(bounds.dilate(-px(BORDER)), fill_color).corner_radii(px(RADIUS - BORDER)));
-    // Within the first point of the frame a rounded corner has already
-    // turned, this far in from the side.
-    let corner = RADIUS - (RADIUS * RADIUS - (RADIUS - BORDER) * (RADIUS - BORDER)).sqrt();
-    let middle = bounds.origin.x + bounds.size.width / 2.;
-    let from = middle - px(SHEEN_PLATEAU);
-    let to = middle + px(SHEEN_PLATEAU);
-    let mut strip = |from: Pixels, to: Pixels, background: gpui_kit::Background| {
-        let quad: PaintQuad = fill(
-            Bounds::new(point(from, bounds.origin.y), size(to - from, px(BORDER))),
-            white(),
-        );
-        window.paint_quad(PaintQuad { background, ..quad });
-    };
-    strip(
-        bounds.origin.x + px(corner),
-        from,
-        horizontal(border, sheen),
-    );
-    strip(from, to, sheen.into());
-    strip(to, bounds.right() - px(corner), horizontal(sheen, border));
 }
 
 #[cfg(test)]

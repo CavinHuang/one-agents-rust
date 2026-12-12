@@ -8,8 +8,8 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-use super::AppShell;
-use crate::placeholder::{Agent, SessionStatus, Snapshot};
+use super::{AppShell, prefs::EdgeStrips};
+use crate::placeholder::{Agent, Session, SessionStatus, Snapshot};
 
 /// How far below the top of the window the first strip starts.
 const TOP: f32 = 50.;
@@ -45,14 +45,21 @@ const CORE: Layer = Layer {
     strength: 1.,
 };
 
-/// The agents with a session that waits for the user, in the order they
+/// Whether a session has a strip when the strips are `mode`: a session that
+/// waits for the user always may, and every session may when they are for all.
+fn counted(session: &Session, mode: EdgeStrips) -> bool {
+    match mode {
+        EdgeStrips::None => false,
+        EdgeStrips::All => true,
+        EdgeStrips::Waiting => session.status == SessionStatus::Waiting,
+    }
+}
+
+/// The agents with a session that has a strip in `mode`, in the order they
 /// first appear, each with the number of its sessions that do.
-pub fn waiting(data: &Snapshot) -> Vec<(&Agent, usize)> {
+pub fn shown(data: &Snapshot, mode: EdgeStrips) -> Vec<(&Agent, usize)> {
     let mut strips: Vec<(&Agent, usize)> = Vec::new();
-    for session in data
-        .sessions()
-        .filter(|session| session.status == SessionStatus::Waiting)
-    {
+    for session in data.sessions().filter(|session| counted(session, mode)) {
         match strips
             .iter_mut()
             .find(|(agent, _)| agent.name == session.agent.name)
@@ -65,7 +72,8 @@ pub fn waiting(data: &Snapshot) -> Vec<(&Agent, usize)> {
 }
 
 pub(super) fn render(shell: &AppShell) -> Option<AnyElement> {
-    let strips = waiting(shell.data());
+    let mode = shell.prefs().edge_strips;
+    let strips = shown(shell.data(), mode);
     if strips.is_empty() {
         return None;
     }
@@ -80,11 +88,30 @@ pub(super) fn render(shell: &AppShell) -> Option<AnyElement> {
             .flex_col()
             .gap(px(GAP))
             .children(strips.iter().enumerate().map(|(index, (agent, count))| {
-                let name = t!(
-                    "edge_strip.waiting",
-                    agent = agent.name.as_str(),
-                    count = *count
-                )
+                let name = match mode {
+                    EdgeStrips::Waiting => {
+                        t!(
+                            "edge_strip.waiting",
+                            agent = agent.name.as_str(),
+                            count = *count
+                        )
+                    }
+                    EdgeStrips::All if *count == 1 => {
+                        t!(
+                            "edge_strip.sessions_one",
+                            agent = agent.name.as_str(),
+                            count = *count
+                        )
+                    }
+                    EdgeStrips::All => {
+                        t!(
+                            "edge_strip.sessions_other",
+                            agent = agent.name.as_str(),
+                            count = *count
+                        )
+                    }
+                    EdgeStrips::None => unreachable!("no strip is shown when they are off"),
+                }
                 .to_string();
                 let color = agent.strip;
                 div()
@@ -160,14 +187,14 @@ mod tests {
 
     #[test]
     fn an_agent_without_a_waiting_session_has_no_strip() {
-        assert!(waiting(&Snapshot::sample()).is_empty());
+        assert!(shown(&Snapshot::sample(), EdgeStrips::Waiting).is_empty());
         let idle = snapshot(vec![
             ("A", SessionStatus::Running),
             ("B", SessionStatus::Stopped),
             ("A", SessionStatus::Ready),
             ("B", SessionStatus::Running),
         ]);
-        assert!(waiting(&idle).is_empty());
+        assert!(shown(&idle, EdgeStrips::Waiting).is_empty());
     }
 
     #[test]
@@ -178,7 +205,7 @@ mod tests {
             ("B", SessionStatus::Waiting),
             ("A", SessionStatus::Waiting),
         ]);
-        let strips = waiting(&data);
+        let strips = shown(&data, EdgeStrips::Waiting);
         let names: Vec<_> = strips
             .iter()
             .map(|(agent, _)| agent.name.as_str())
@@ -198,10 +225,26 @@ mod tests {
             ("C", SessionStatus::Waiting),
             ("A", SessionStatus::Waiting),
         ]);
-        let names: Vec<_> = waiting(&data)
+        let names: Vec<_> = shown(&data, EdgeStrips::Waiting)
             .iter()
             .map(|(agent, _)| agent.name.as_str())
             .collect();
         assert_eq!(names, ["B", "C", "A"]);
+    }
+
+    #[test]
+    fn strips_for_every_session_count_them_all_and_strips_off_show_none() {
+        let data = snapshot(vec![
+            ("A", SessionStatus::Ready),
+            ("B", SessionStatus::Running),
+            ("A", SessionStatus::Waiting),
+            ("C", SessionStatus::Stopped),
+        ]);
+        let every: Vec<_> = shown(&data, EdgeStrips::All)
+            .iter()
+            .map(|(agent, count)| (agent.name.as_str(), *count))
+            .collect();
+        assert_eq!(every, [("A", 2), ("B", 1), ("C", 1)]);
+        assert!(shown(&data, EdgeStrips::None).is_empty());
     }
 }

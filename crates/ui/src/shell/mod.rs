@@ -5,6 +5,8 @@ pub mod backdrop;
 pub mod dock;
 pub mod edge_strips;
 pub mod palette;
+pub mod prefs;
+pub mod settings;
 pub mod shortcuts;
 pub mod splitter;
 
@@ -23,7 +25,7 @@ use rust_i18n::t;
 
 use crate::{
     perf,
-    placeholder::{Agent, Session, SessionStatus, Snapshot},
+    placeholder::{self, Agent, Session, SessionStatus, Snapshot},
     theme::shell_colors,
 };
 
@@ -33,7 +35,11 @@ pub use splitter::{Density, DragHint, SidebarLayout, SidebarMode, SidebarWidth};
 
 use backdrop::Backdrop;
 use palette::{Palette, PaletteEvent};
-use shortcuts::{NextWaiting, OpenDashboard, OpenOverview, StartShell, TogglePalette};
+use prefs::{Locale, Prefs};
+use settings::{Settings, SettingsEvent};
+use shortcuts::{
+    NextWaiting, OpenDashboard, OpenOverview, StartShell, TogglePalette, ToggleSettings,
+};
 
 /// Bind the shell's shortcuts. Call once, after the component library is
 /// initialized.
@@ -70,6 +76,10 @@ pub struct AppShell {
     data: Snapshot,
     /// The command palette while it is open, and what it asks the shell for.
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// The settings while they are open, and what they tell the shell.
+    settings: Option<(Entity<Settings>, Subscription)>,
+    /// What the user chose in the settings.
+    prefs: Prefs,
     /// The shell's own focus, so that its shortcuts work while nothing in it
     /// has the focus.
     focus: FocusHandle,
@@ -100,6 +110,8 @@ impl AppShell {
             backdrop: Backdrop::default(),
             data,
             palette: None,
+            settings: None,
+            prefs: Prefs::default(),
             focus: cx.focus_handle(),
         }
     }
@@ -129,6 +141,16 @@ impl AppShell {
         self.palette.as_ref().map(|(palette, _)| palette)
     }
 
+    /// The settings, while they are open.
+    pub fn settings(&self) -> Option<&Entity<Settings>> {
+        self.settings.as_ref().map(|(settings, _)| settings)
+    }
+
+    /// What the user chose in the settings.
+    pub fn prefs(&self) -> Prefs {
+        self.prefs
+    }
+
     fn session_row(&self) -> &Rc<Cell<Option<Bounds<Pixels>>>> {
         &self.session_row
     }
@@ -144,6 +166,8 @@ impl AppShell {
             self.close_palette(window, cx);
             return;
         }
+        // One thing is over the shell at a time.
+        self.close_settings(window, cx);
         let palette = cx.new(|cx| Palette::new(palette::commands(self), window, cx));
         let asks = cx.subscribe_in(&palette, window, |this, _, event, window, cx| {
             this.palette_asked(event, window, cx)
@@ -167,14 +191,87 @@ impl AppShell {
             // A command runs with the palette out of the way.
             PaletteEvent::Run(id) => {
                 self.close_palette(window, cx);
-                self.run(*id, cx);
+                self.run(*id, window, cx);
             }
             PaletteEvent::Close => self.close_palette(window, cx),
         }
     }
 
+    /// Bring the settings up, or close them when they are up. They show the
+    /// choices as they stand, the scene as the palette last left it.
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            self.close_settings(window, cx);
+            return;
+        }
+        // One thing is over the shell at a time.
+        self.close_palette(window, cx);
+        let mut prefs = self.prefs;
+        prefs.scene = self.backdrop.preset();
+        prefs.still = self.backdrop.eco();
+        prefs.locale = Locale::current();
+        let found = self
+            .data
+            .agents
+            .iter()
+            .take(placeholder::SHELL)
+            .cloned()
+            .zip(placeholder::detections())
+            .collect();
+        let settings = cx.new(|cx| Settings::new(prefs, found, window, cx));
+        let tells = cx.subscribe_in(&settings, window, |this, _, event, window, cx| {
+            this.settings_told(event, window, cx)
+        });
+        self.settings = Some((settings, tells));
+        self.press = None;
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() {
+            // The settings had the focus. Give it back to the shell, or its
+            // shortcuts would stop working.
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn settings_told(
+        &mut self,
+        event: &SettingsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SettingsEvent::Changed(prefs) => self.apply(*prefs, cx),
+            SettingsEvent::Close => self.close_settings(window, cx),
+        }
+    }
+
+    /// Keep the choices `prefs`, and do the ones that change what is shown.
+    fn apply(&mut self, prefs: Prefs, cx: &mut Context<Self>) {
+        // The palette may have moved the scene on since the settings were
+        // opened; the choice is what stands now.
+        if self.backdrop.preset() != prefs.scene {
+            self.backdrop.set_preset(prefs.scene);
+        }
+        if self.backdrop.eco() != prefs.still {
+            self.backdrop.set_eco(prefs.still);
+        }
+        self.prefs = prefs;
+        if prefs.locale != Locale::current() {
+            crate::set_locale(prefs.locale.code());
+            // Every view writes its text again in the new language.
+            cx.refresh_windows();
+            if let Some((settings, _)) = &self.settings {
+                settings.update(cx, |_, cx| cx.notify());
+            }
+        }
+        cx.notify();
+    }
+
     /// Do what a command of the palette says.
-    fn run(&mut self, id: CommandId, cx: &mut Context<Self>) {
+    fn run(&mut self, id: CommandId, window: &mut Window, cx: &mut Context<Self>) {
         match id {
             CommandId::Agent(index) => {
                 if let Some(agent) = self.data.agents.get(index).cloned() {
@@ -186,6 +283,7 @@ impl AppShell {
             CommandId::ToggleSidebar => self.toggle_sidebar(cx),
             CommandId::ToggleRail => self.toggle_rail(cx),
             CommandId::NextWaiting => self.next_waiting(cx),
+            CommandId::Settings => self.toggle_settings(window, cx),
             CommandId::Scene(preset) => {
                 self.backdrop.set_preset(preset);
                 cx.notify();
@@ -215,8 +313,8 @@ impl AppShell {
     }
 
     /// Start the plain shell, as its key does.
-    fn start_shell(&mut self, cx: &mut Context<Self>) {
-        self.run(CommandId::Agent(crate::placeholder::SHELL), cx);
+    fn start_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(CommandId::Agent(placeholder::SHELL), window, cx);
     }
 
     /// Go to the session that waits for the user after the focused one. It is
@@ -301,9 +399,14 @@ impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         perf::log_first_frame();
         // The shortcuts reach the shell while it, or anything in it, has the
-        // focus. A window that has just opened has none, so the shell takes it.
+        // focus. A window that has just opened has none, so the shell takes it,
+        // unless the settings are up: they stand outside the shell's shortcuts
+        // and take the keys themselves.
         if window.focused(cx).is_none() {
-            self.focus.focus(window, cx);
+            match self.settings.as_ref() {
+                Some((settings, _)) => settings.read(cx).focus().clone().focus(window, cx),
+                None => self.focus.focus(window, cx),
+            }
         }
         // Nothing reports where the focused session's row is unless a sidebar
         // shows one, and the mark on the divider has to go with it.
@@ -373,7 +476,12 @@ impl Render for AppShell {
                     this.navigate(Route::MissionControl, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &StartShell, _, cx| this.start_shell(cx)))
+            .on_action(cx.listener(|this, _: &StartShell, window, cx| this.start_shell(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleSettings, window, cx| {
+                    this.toggle_settings(window, cx)
+                }),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -406,7 +514,14 @@ impl Render for AppShell {
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()));
         self.backdrop.schedule(now, watched, window, cx);
 
-        shell
+        // The settings go over everything, outside the shell's key context,
+        // so that nothing behind them runs on a keystroke.
+        div()
+            .id("window")
+            .size_full()
+            .relative()
+            .child(shell)
+            .children(self.settings.as_ref().map(|(settings, _)| settings.clone()))
     }
 }
 

@@ -36,7 +36,10 @@ fn press(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
 /// Open the palette with its key, in a window that speaks English. Hold the
 /// language lock for as long as the palette is read.
 fn open(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    onerust_ui::set_locale("en");
+    {
+        let _turn = support::lock_language();
+        onerust_ui::set_locale("en");
+    }
     press(cx, window, "cmd-k");
 }
 
@@ -150,17 +153,18 @@ fn the_palette_lists_what_the_shell_can_do_group_by_group(cx: &mut TestAppContex
 
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
-        // Six agents to start, five things the workspace does, five scenes and
+        // Six agents to start, six things the workspace does, five scenes and
         // the switch that freezes the one showing.
-        assert_eq!(window.find("palette-count").label(), Some("17"));
+        assert_eq!(window.find("palette-count").label(), Some("18"));
         for (index, name) in ["Start", "Workspace", "Backdrop"].iter().enumerate() {
             assert_eq!(window.find(heading(index as u64)).label(), Some(*name));
         }
         assert_eq!(window.find(item(0)).label(), Some("Start Antigravity"));
         assert_eq!(window.find(item(5)).label(), Some("Start Shell"));
         assert_eq!(window.find(item(6)).label(), Some("Open the dashboard"));
-        assert_eq!(window.find(item(16)).label(), Some("Freeze the scene"));
-        assert!(window.try_find(item(17)).is_none());
+        assert_eq!(window.find(item(11)).label(), Some("Open the settings"));
+        assert_eq!(window.find(item(17)).label(), Some("Freeze the scene"));
+        assert!(window.try_find(item(18)).is_none());
     })
     .unwrap();
 }
@@ -174,8 +178,9 @@ fn the_commands_follow_the_shell_as_it_is(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
         assert_eq!(window.find(item(8)).label(), Some("Hide the sidebar"));
+        assert_eq!(window.find(item(11)).label(), Some("Open the settings"));
         assert_eq!(
-            window.find(item(11)).label(),
+            window.find(item(12)).label(),
             Some("Scene: Rain on the Glass")
         );
     })
@@ -194,8 +199,8 @@ fn the_commands_follow_the_shell_as_it_is(cx: &mut TestAppContext) {
         draw(window, cx);
         assert_eq!(window.find(item(8)).label(), Some("Show the sidebar"));
         // A plain surface has no frame to keep, and nothing names it.
-        assert_eq!(window.find("palette-count").label(), Some("16"));
-        assert!(window.try_find(item(16)).is_none());
+        assert_eq!(window.find("palette-count").label(), Some("17"));
+        assert!(window.try_find(item(17)).is_none());
     })
     .unwrap();
 }
@@ -251,7 +256,7 @@ fn the_arrows_move_the_highlight_around_the_list_and_after_it_the_list_scrolls(
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
         let list = window.find("palette-list").bounds();
-        let last = window.find(item(16)).bounds();
+        let last = window.find(item(17)).bounds();
         assert!(near(last.bottom().as_f32(), list.bottom().as_f32()));
     })
     .unwrap();
@@ -319,7 +324,7 @@ fn escape_closes_the_palette_and_the_shell_takes_the_keys_back(cx: &mut TestAppC
     // The shell has the focus again: its key works at once, and the palette
     // opens empty.
     press(cx, window.into(), "cmd-k");
-    assert_eq!(matched(cx, &shell), 17);
+    assert_eq!(matched(cx, &shell), 18);
 }
 
 #[gpui_kit::test]
@@ -379,7 +384,7 @@ fn the_pointer_moves_the_highlight_and_the_wheel_scrolls_the_list(cx: &mut TestA
             ScrollDelta::Pixels(point(px(0.), px(5000.))),
             cx,
         );
-        let last = window.find(item(16)).bounds();
+        let last = window.find(item(17)).bounds();
         assert!(near(last.bottom().as_f32(), list.bottom().as_f32()));
     })
     .unwrap();
