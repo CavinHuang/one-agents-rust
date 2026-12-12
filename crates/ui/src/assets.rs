@@ -6,14 +6,21 @@ icon_assets!(
     ShellIcons,
     [
         Aperture,
+        Activity,
+        BadgeCheck,
         CloudRain,
         Command,
+        Copy,
         Grid2x2,
         Layers,
+        Pencil,
+        Pin,
         RotateCcwClock,
         SlidersHorizontal,
         SlidersVertical,
         Sparkles,
+        Split,
+        SquarePen,
         X,
         Zap
     ]

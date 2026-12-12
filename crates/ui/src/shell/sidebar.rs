@@ -3,9 +3,9 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, ElementId, FontWeight, Hsla, Path, PathBuilder, Pixels,
-    Point, Styled, TestSupportExt as _, Window, canvas, div, fill, point, prelude::*, px, size,
-    white,
+    AnyElement, App, Bounds, Context, ElementId, FontWeight, Hsla, InteractiveElement, MouseButton,
+    MouseDownEvent, Path, PathBuilder, Pixels, Point, Styled, TestSupportExt as _, Window, canvas,
+    div, fill, point, prelude::*, px, size, white,
 };
 use rust_i18n::t;
 use std::{cell::Cell, rc::Rc};
@@ -703,6 +703,7 @@ fn project_list(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                                 .map(|(position, session)| {
                                     session_card(
                                         session,
+                                        index,
                                         position,
                                         selected && position == focused_session,
                                         &row,
@@ -720,7 +721,12 @@ fn project_list(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
 
 /// A project's header with its name, and the row that opens its files. The
 /// card around them and around the project's sessions is drawn by the list.
-fn project_card(project: &Project, position: usize, selected: bool, cx: &App) -> impl IntoElement {
+fn project_card(
+    project: &Project,
+    position: usize,
+    selected: bool,
+    cx: &Context<AppShell>,
+) -> impl IntoElement {
     let theme = cx.theme();
     let colors = shell_colors(cx);
     let muted = theme.muted_foreground;
@@ -732,6 +738,14 @@ fn project_card(project: &Project, position: usize, selected: bool, cx: &App) ->
         .test_support()
         .flex()
         .flex_col()
+        // A press of the right button opens what can be done with the project
+        // where the pointer pressed.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                this.open_project_menu(position, event.position, window, cx)
+            }),
+        )
         .child(
             div()
                 .relative()
@@ -831,6 +845,7 @@ fn files_row(selected: bool, cx: &App) -> impl IntoElement {
 /// reports where its row is, so the shell can mark it on the divider.
 fn session_card(
     session: &Session,
+    project: usize,
     position: usize,
     focused: bool,
     row: &Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -854,6 +869,14 @@ fn session_card(
         ))
         .test_support()
         .relative()
+        // A press of the right button opens what can be done with the session
+        // where the pointer pressed.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                this.open_session_menu(project, position, event.position, window, cx)
+            }),
+        )
         .mt(px(1.))
         .mx(px(5.))
         .h(px(60.))

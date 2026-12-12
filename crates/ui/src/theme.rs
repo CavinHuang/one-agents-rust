@@ -162,6 +162,24 @@ pub struct ShellColors {
     pub palette_cap_text: Hsla,
     /// The dots between the hints under the palette's list.
     pub palette_dot: Hsla,
+    /// A context menu: what it is drawn on, its frame and the rule between
+    /// two of its groups; what it says and its icons; the icon of the one
+    /// entry that stands in the color of what it does.
+    pub menu_fill: Hsla,
+    pub menu_border: Hsla,
+    pub menu_rule: Hsla,
+    pub menu_text: Hsla,
+    pub menu_icon: Hsla,
+    pub menu_accent: Hsla,
+    /// The line of a menu under the pointer: its fill, its frame, the lines
+    /// along its top and its bottom inside the frame, and what it says.
+    pub menu_hover_fill: Hsla,
+    pub menu_hover_border: Hsla,
+    pub menu_hover_edge: Hsla,
+    pub menu_hover_under: Hsla,
+    pub menu_hover_text: Hsla,
+    /// The shadow a menu throws on what is under it.
+    pub menu_shadow: Hsla,
 }
 
 /// The colors of one tone, as a badge or a banner wears it.

@@ -4,6 +4,7 @@ use std::{cell::Cell, rc::Rc};
 pub mod backdrop;
 pub mod dock;
 pub mod edge_strips;
+pub mod menu;
 pub mod palette;
 pub mod prefs;
 pub mod settings;
@@ -18,7 +19,7 @@ mod widgets;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Styled, Subscription,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Styled, Subscription,
     TestSupportExt as _, Window, WindowVisibility, canvas, div, prelude::*, px,
 };
 use rust_i18n::t;
@@ -34,6 +35,7 @@ pub use palette::CommandId;
 pub use splitter::{Density, DragHint, SidebarLayout, SidebarMode, SidebarWidth};
 
 use backdrop::Backdrop;
+use menu::{Menu, MenuAction, MenuEvent};
 use palette::{Palette, PaletteEvent};
 use prefs::{Locale, Prefs};
 use settings::{Settings, SettingsEvent};
@@ -78,6 +80,10 @@ pub struct AppShell {
     palette: Option<(Entity<Palette>, Subscription)>,
     /// The settings while they are open, and what they tell the shell.
     settings: Option<(Entity<Settings>, Subscription)>,
+    /// The context menu while it is open, and what it asks the shell for.
+    menu: Option<(Entity<Menu>, Subscription)>,
+    /// What was chosen from the last menu.
+    chosen: Option<MenuAction>,
     /// What the user chose in the settings.
     prefs: Prefs,
     /// The shell's own focus, so that its shortcuts work while nothing in it
@@ -111,6 +117,8 @@ impl AppShell {
             data,
             palette: None,
             settings: None,
+            menu: None,
+            chosen: None,
             prefs: Prefs::default(),
             focus: cx.focus_handle(),
         }
@@ -144,6 +152,17 @@ impl AppShell {
     /// The settings, while they are open.
     pub fn settings(&self) -> Option<&Entity<Settings>> {
         self.settings.as_ref().map(|(settings, _)| settings)
+    }
+
+    /// The context menu while it is open.
+    pub fn menu(&self) -> Option<&Entity<Menu>> {
+        self.menu.as_ref().map(|(menu, _)| menu)
+    }
+
+    /// What was chosen from the last menu. Nothing is done with it yet: each
+    /// entry does its work from its own milestone on.
+    pub fn last_menu_action(&self) -> Option<MenuAction> {
+        self.chosen
     }
 
     /// What the user chose in the settings.
@@ -195,6 +214,96 @@ impl AppShell {
             }
             PaletteEvent::Close => self.close_palette(window, cx),
         }
+    }
+
+    /// Open the menu of the session at `session` in the project at `project`
+    /// with its corner where the pointer pressed, `at`. The agents that are
+    /// installed, other than the one the session runs, can review it.
+    fn open_session_menu(
+        &mut self,
+        project: usize,
+        session: usize,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let own = self
+            .data
+            .projects
+            .get(project)
+            .and_then(|project| project.sessions.get(session))
+            .map(|session| session.agent.name.clone());
+        let Some(own) = own else {
+            return;
+        };
+        let reviewers = self
+            .data
+            .agents
+            .iter()
+            .zip(placeholder::detections())
+            .filter(|(agent, found)| {
+                agent.name != own && matches!(found, placeholder::Detection::Installed { .. })
+            })
+            .map(|(agent, _)| agent.clone())
+            .collect();
+        self.open_menu(
+            window,
+            |cx| Menu::for_session(project, session, reviewers, at, cx),
+            cx,
+        );
+    }
+
+    /// Open the menu of the project at `project` with its corner where the
+    /// pointer pressed, `at`.
+    fn open_project_menu(
+        &mut self,
+        project: usize,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(window, |cx| Menu::for_project(project, at, cx), cx);
+    }
+
+    fn open_menu(
+        &mut self,
+        window: &mut Window,
+        make: impl FnOnce(&mut Context<Menu>) -> Menu,
+        cx: &mut Context<Self>,
+    ) {
+        // One thing is over the shell at a time.
+        self.close_menu(cx);
+        self.press = None;
+        let menu = cx.new(make);
+        let asks = cx.subscribe_in(&menu, window, |this, _, event, _, cx| {
+            this.menu_told(event, cx)
+        });
+        self.menu = Some((menu, asks));
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn menu_told(&mut self, event: &MenuEvent, cx: &mut Context<Self>) {
+        match event {
+            // An entry runs with the menu out of the way.
+            MenuEvent::Run(action) => {
+                self.close_menu(cx);
+                self.menu_action(*action);
+            }
+            MenuEvent::Close => self.close_menu(cx),
+        }
+    }
+
+    /// Do what an entry of a menu says. None of it is built yet: the entries
+    /// are offered as the reference offers them, and each does its work from
+    /// its own milestone on. What was chosen is kept, so that it can be told.
+    fn menu_action(&mut self, action: MenuAction) {
+        self.chosen = Some(action);
     }
 
     /// Bring the settings up, or close them when they are up. They show the
@@ -522,6 +631,7 @@ impl Render for AppShell {
             .relative()
             .child(shell)
             .children(self.settings.as_ref().map(|(settings, _)| settings.clone()))
+            .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
     }
 }
 

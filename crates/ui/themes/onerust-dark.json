@@ -171,7 +171,19 @@
     "palette_cap_border": "#454752",
     "palette_cap_fill": "#2a2c33",
     "palette_cap_text": "#d2d5da",
-    "palette_dot": "#66686f"
+    "palette_dot": "#66686f",
+    "menu_fill": "#232531",
+    "menu_border": "#42444f",
+    "menu_rule": "#3b3d49",
+    "menu_text": "#f2f4fa",
+    "menu_icon": "#a8abb6",
+    "menu_accent": "#9be2b4",
+    "menu_hover_fill": "#494261",
+    "menu_hover_border": "#48465e",
+    "menu_hover_edge": "#4a4760",
+    "menu_hover_under": "#454256",
+    "menu_hover_text": "#f6f0fb",
+    "menu_shadow": "#00000033"
   },
   "settings": {
     "fill": "#252733",

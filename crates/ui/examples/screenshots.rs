@@ -151,6 +151,23 @@ fn main() {
         click(&mut cx, window, tab(Tab::Agents));
         shot(&mut cx, window, dir, &format!("settings-agents-{locale}"));
 
+        // The menu of a session and the menu of a project, each opened by a
+        // press of the right button, and the menu of a session with the
+        // pointer on the line that offers a review. The scene is off, so the
+        // menus can be measured on them.
+        let mut cx = context();
+        let (window, view) = open(&mut cx, DESKTOP, Snapshot::sample());
+        edit(&mut cx, &view, |shell, _| {
+            shell.backdrop_mut().set_preset(Preset::Off)
+        });
+        right_click(&mut cx, window, session(0));
+        shot(&mut cx, window, dir, &format!("menu-session-{locale}"));
+        hover(&mut cx, window, entry(3));
+        shot(&mut cx, window, dir, &format!("menu-review-{locale}"));
+        press(&mut cx, window, "escape");
+        right_click(&mut cx, window, project(0));
+        shot(&mut cx, window, dir, &format!("menu-project-{locale}"));
+
         // Offscreen nothing watches the window, so the scenes hold still. Each
         // one is moved forward by hand before it is photographed.
         for (preset, name, seconds) in [
@@ -313,6 +330,32 @@ fn click(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: impl Into<Ele
 /// A tab of the settings, in the window.
 fn tab(tab: Tab) -> ElementId {
     ElementId::NamedInteger("settings-tab".into(), tab as u64)
+}
+
+/// The card of a session, and of a project, in the window.
+fn session(session: u64) -> ElementId {
+    ElementId::NamedInteger("session-card".into(), session)
+}
+
+fn project(project: u64) -> ElementId {
+    ElementId::NamedInteger("project-card".into(), project)
+}
+
+/// A line of the menu that offers something, counted from the top.
+fn entry(entry: u64) -> ElementId {
+    ElementId::NamedInteger("menu-entry".into(), entry)
+}
+
+/// Press the right button on something in the window.
+fn right_click(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: ElementId) {
+    cx.update_window(window, |_, window, cx| window.right_click(id, cx))
+        .unwrap();
+}
+
+/// Rest the pointer on something in the window.
+fn hover(cx: &mut HeadlessAppContext, window: AnyWindowHandle, id: ElementId) {
+    cx.update_window(window, |_, window, cx| window.hover(id, cx))
+        .unwrap();
 }
 
 /// Turn the wheel over whatever is under the pointer until it can scroll no
