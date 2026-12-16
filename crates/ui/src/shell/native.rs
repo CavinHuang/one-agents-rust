@@ -181,6 +181,7 @@ impl AppShell {
         prefs.still = self.backdrop.eco();
         prefs.locale = Locale::current();
         match invoke.0 {
+            CommandId::About => return super::about::open(w, c),
             CommandId::Language(locale) => prefs.locale = locale,
             CommandId::Theme(index) => prefs.theme = index,
             CommandId::Scene(preset) => prefs.scene = preset,

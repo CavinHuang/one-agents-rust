@@ -899,7 +899,7 @@ fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
         PickAccount(..) => tr("ui.choose_account"),
         Connection(_) => tr("ui.setup_and_backups"),
         Diagnostics => tr("ui.diagnostics"),
-        Update => tr("ui.about_onerust"),
+        Update => tr("ui.check_for_updates"),
         Telemetry => tr("extra.metrics"),
         HistoryList => tr("menu.history"),
         Pricing => tr("extra.coverage"),

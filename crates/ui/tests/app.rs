@@ -76,3 +76,47 @@ fn native_menus_exist_before_the_first_window_becomes_active(cx: &mut TestAppCon
         assert_eq!(menus[4].items.len(), 22);
     });
 }
+
+#[gpui_kit::test]
+fn about_window_copies_version_and_reopens(cx: &mut TestAppContext) {
+    use gpui_kit::{AppContext as _, test::TestWindowExt};
+    use onerust_ui::shell::about::{HEIGHT, VERSION, WIDTH};
+    let (main, _) = support::open_shell(cx, support::DESKTOP);
+    cx.simulate_keystrokes(main.into(), "cmd-,");
+    let open = |cx: &mut TestAppContext| {
+        cx.update_window(main.into(), |_, w, c| {
+            w.render_frame(c);
+            w.click("settings-about", c);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|c| {
+            let windows = c.windows();
+            assert_eq!(windows.len(), 2);
+            windows
+                .into_iter()
+                .find(|handle| *handle != main.into())
+                .unwrap()
+        })
+    };
+    let about = open(cx);
+    assert_eq!(open(cx), about);
+    cx.update_window(about, |_, w, c| {
+        w.render_frame(c);
+        assert_eq!(
+            w.find("about-window").bounds().size,
+            size(px(WIDTH), px(HEIGHT))
+        );
+        w.click("about-version", c);
+        assert_eq!(
+            c.read_from_clipboard().unwrap().text().unwrap(),
+            format!("OneRust {VERSION}")
+        );
+    })
+    .unwrap();
+    cx.simulate_keystrokes(about, "escape");
+    cx.update(|c| assert_eq!(c.windows().len(), 1));
+    let reopened = open(cx);
+    cx.simulate_keystrokes(reopened, "cmd-w");
+    cx.update(|c| assert_eq!(c.windows().len(), 1));
+}

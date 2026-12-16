@@ -49,6 +49,13 @@ fn main() {
             continue;
         }
         onerust_ui::set_locale(locale);
+        let prefix = ONLY.with(|only| only.borrow().clone().unwrap_or_default());
+        if prefix.is_empty() || prefix.starts_with("about") {
+            capture_about(dir, locale, &prefix);
+            if !prefix.is_empty() {
+                continue;
+            }
+        }
         if ONLY.with(|only| {
             only.borrow()
                 .as_deref()
@@ -924,4 +931,55 @@ fn states(dir: &Path, locale: &str) {
     cx.advance_clock(std::time::Duration::from_secs(3));
     cx.run_until_parked();
     snap(&mut cx, "restart");
+}
+
+fn capture_about(dir: &Path, locale: &str, prefix: &str) {
+    use onerust_ui::shell::about::{About, HEIGHT, WIDTH};
+    let mut cx = context();
+    let task = cx.update(|c| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(-10000.), px(-10000.)),
+                    size: size(px(WIDTH), px(HEIGHT)),
+                })),
+                focus: false,
+                show: false,
+                ..Default::default()
+            },
+            c,
+            |w, c| c.new(|c| About::new(w, c)),
+        )
+    });
+    cx.run_until_parked();
+    let (win, view) = ready(task).unwrap();
+    if prefix == "about-hover" {
+        // Drive the real window listeners with native mouse events.
+        for i in 0..125 {
+            let u = i as f32 / 100.;
+            let (x, y) = if i < 100 {
+                (
+                    10. + u * 635.,
+                    222. - (u * std::f32::consts::TAU).sin() * 119.,
+                )
+            } else {
+                (WIDTH + 4., 218.)
+            };
+            cx.update_window(win, |_, w, c| w.pointer_move(point(px(x), px(y)), None, c))
+                .unwrap();
+            cx.advance_clock(std::time::Duration::from_millis(40));
+            view.update(&mut cx, |_, c| c.notify());
+            shot(&mut cx, win, dir, &format!("about-hover-{i:03}"));
+        }
+    } else if prefix == "about-loop" {
+        for i in 0..=246 {
+            view.update(&mut cx, |_, c| c.notify());
+            shot(&mut cx, win, dir, &format!("about-loop-{i:03}"));
+            cx.advance_clock(std::time::Duration::from_millis(40));
+        }
+    } else {
+        shot(&mut cx, win, dir, &format!("about-{locale}"));
+        click(&mut cx, win, "about-version");
+        shot(&mut cx, win, dir, &format!("about-copied-{locale}"));
+    }
 }

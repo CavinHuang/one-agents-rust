@@ -1,6 +1,7 @@
 //! The application shell: a title bar on top, the sidebar and the main pane below.
 use std::{cell::Cell, rc::Rc};
 
+pub mod about;
 pub mod backdrop;
 pub mod dock;
 pub mod edge_strips;
@@ -518,6 +519,7 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         match event {
+            SettingsEvent::About => about::open(window, cx),
             SettingsEvent::Changed(prefs) => self.apply(*prefs, cx),
             SettingsEvent::Close => {
                 let update = self.ui.return_to_update;
@@ -532,26 +534,19 @@ impl AppShell {
                     self.ui.stage = setup::Stage::Failed(tool);
                 }
             }
-            SettingsEvent::Guide
-            | SettingsEvent::Diagnostics
-            | SettingsEvent::Connection(..)
-            | SettingsEvent::About => {
-                let p = match event {
-                    SettingsEvent::Connection(i, _) => Panel::Connection(*i),
-
-                    SettingsEvent::Guide => {
-                        self.ui.hidden = false;
-                        Panel::Guide
-                    }
-                    SettingsEvent::Diagnostics => Panel::Diagnostics,
-
-                    _ => Panel::Update,
-                };
+            SettingsEvent::Guide => {
+                self.ui.hidden = false;
                 self.close_settings(window, cx);
-                self.show(p, window, cx);
-                if let SettingsEvent::Connection(_, tab) = event {
-                    self.ui.option = *tab;
-                }
+                self.show(Panel::Guide, window, cx);
+            }
+            SettingsEvent::Diagnostics => {
+                self.close_settings(window, cx);
+                self.show(Panel::Diagnostics, window, cx);
+            }
+            SettingsEvent::Connection(i, tab) => {
+                self.close_settings(window, cx);
+                self.show(Panel::Connection(*i), window, cx);
+                self.ui.option = *tab;
             }
         }
     }
@@ -698,7 +693,7 @@ impl AppShell {
                 self.show(Panel::Guide, window, cx)
             }
             CommandId::Diagnostics => self.show(Panel::Diagnostics, window, cx),
-            CommandId::About => self.show(Panel::Update, window, cx),
+            CommandId::About => about::open(window, cx),
             CommandId::Agents => {
                 self.toggle_settings(window, cx);
                 if let Some(settings) = self.settings() {
