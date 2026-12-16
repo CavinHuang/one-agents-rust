@@ -321,7 +321,7 @@ fn other_keys_go_on_to_the_shell_and_what_they_open_takes_the_card_down(cx: &mut
 
     // So does the next screen.
     bring_up(cx, window, &shell);
-    press(cx, window, "cmd-m");
+    press(cx, window, "cmd-shift-m");
     assert_eq!(
         shows(cx, &shell, |shell| shell.route()),
         Route::MissionControl

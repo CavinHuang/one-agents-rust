@@ -138,7 +138,7 @@ fn the_right_button_on_a_session_opens_its_menu_where_the_pointer_pressed(cx: &m
             labels,
             [
                 "Rename",
-                "Show debug timeline",
+                "Prompt history",
                 "Start a review",
                 "Hand off to a new session…",
                 "Close terminal",
@@ -475,6 +475,7 @@ fn the_pointer_on_another_line_closes_the_review_and_a_line_tells_the_shell_what
         })
     );
 
+    click(cx, window, "panel-close");
     right_press(cx, window, numbered("session-card", 1));
     click(cx, window, entry(6));
     assert!(!up(cx, &shell));
@@ -581,7 +582,8 @@ fn the_keys_move_over_the_menu_and_nothing_behind_it_takes_them(cx: &mut TestApp
             session: 0,
         })
     );
-    // The shell has its keys again.
+    // Dismiss the handoff form before returning to the shell.
+    press(cx, window, "escape");
     press(cx, window, "cmd-k");
     assert!(shows(cx, &shell, |shell| shell.palette().is_some()));
 }

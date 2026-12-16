@@ -65,12 +65,24 @@ pub enum Target {
 /// What choosing an entry of a menu does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
+    History {
+        project: usize,
+        session: usize,
+    },
     Rename {
         project: usize,
         session: usize,
     },
-    /// Show the debug timeline of a session.
-    Timeline {
+    Parent {
+        project: usize,
+        session: usize,
+        send: bool,
+    },
+    ShowDocument {
+        project: usize,
+        session: usize,
+    },
+    ReviewScope {
         project: usize,
         session: usize,
     },
@@ -105,8 +117,12 @@ pub enum MenuAction {
 /// One thing a menu offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item {
+    History,
     Rename,
-    Timeline,
+    Document,
+    Report,
+    Parent,
+    SendBack,
     Review,
     HandOff,
     Close,
@@ -119,7 +135,7 @@ enum Item {
 impl Item {
     /// The groups of the menu of a session.
     const SESSION: &'static [&'static [Self]] = &[
-        &[Self::Rename, Self::Timeline],
+        &[Self::Rename, Self::History],
         &[Self::Review, Self::HandOff],
         &[Self::Close],
     ];
@@ -132,8 +148,12 @@ impl Item {
     /// color of what it does, and whether it offers more beside the menu.
     fn face(self) -> (&'static str, IconName, bool, bool) {
         match self {
+            Self::History => ("menu.history", IconName::RotateCcwClock, false, false),
             Self::Rename => ("menu.rename", IconName::Pencil, false, false),
-            Self::Timeline => ("menu.timeline", IconName::Activity, false, false),
+            Self::Document => ("flow.doc", IconName::Activity, false, false),
+            Self::Report => ("flow.report", IconName::BadgeCheck, false, false),
+            Self::Parent => ("ui.source_session", IconName::RotateCcwClock, false, false),
+            Self::SendBack => ("ui.return_feedback", IconName::Split, false, false),
             Self::Review => ("menu.review", IconName::BadgeCheck, true, true),
             Self::HandOff => ("menu.hand_off", IconName::Split, false, false),
             Self::Close => ("menu.close", IconName::X, false, false),
@@ -148,12 +168,23 @@ impl Item {
     /// menu, so it has nothing to do here.
     fn action(self, target: Target) -> MenuAction {
         match (self, target) {
+            (Self::History, Target::Session { project, session }) => {
+                MenuAction::History { project, session }
+            }
             (Self::Rename, Target::Session { project, session })
-            | (Self::Timeline, Target::Session { project, session })
+            | (
+                Self::Report | Self::Document | Self::Parent | Self::SendBack,
+                Target::Session { project, session },
+            )
             | (Self::HandOff, Target::Session { project, session })
             | (Self::Close, Target::Session { project, session }) => match self {
                 Self::Rename => MenuAction::Rename { project, session },
-                Self::Timeline => MenuAction::Timeline { project, session },
+                Self::Document | Self::Report => MenuAction::ShowDocument { project, session },
+                Self::Parent | Self::SendBack => MenuAction::Parent {
+                    project,
+                    session,
+                    send: self == Self::SendBack,
+                },
                 Self::HandOff => MenuAction::HandOff { project, session },
                 _ => MenuAction::Close { project, session },
             },
@@ -203,6 +234,8 @@ struct Offer {
 /// The context menu while it is open. The shell creates it where the pointer
 /// pressed and drops it when it closes.
 pub struct Menu {
+    pub(super) owner: Option<gpui_kit::AnyWindowHandle>,
+    pub(super) pinned: bool,
     /// What it was opened on.
     target: Target,
     /// Its lines.
@@ -229,6 +262,20 @@ pub struct Menu {
 impl EventEmitter<MenuEvent> for Menu {}
 
 impl Menu {
+    pub(super) fn for_shell(
+        project: usize,
+        session: usize,
+        at: Point<Pixels>,
+        c: &mut Context<Self>,
+    ) -> Self {
+        Self::build(
+            Target::Session { project, session },
+            &[&[Item::Rename, Item::History], &[Item::Close]],
+            Vec::new(),
+            at,
+            c,
+        )
+    }
     /// The menu of the session at `session` in the project at `project`,
     /// opened with its corner at `at`, with the `reviewers` that can review
     /// the session.
@@ -246,6 +293,21 @@ impl Menu {
             at,
             cx,
         )
+    }
+
+    pub(super) fn with_source(mut self, kind: Option<crate::placeholder::Continuation>) -> Self {
+        use crate::placeholder::Continuation;
+        let items = match kind {
+            Some(Continuation::Review) => &[Item::Report, Item::SendBack, Item::Parent][..],
+            Some(_) => &[Item::Document, Item::Parent][..],
+            None => return self,
+        };
+        let index = self.lines.len() - 2;
+        self.lines.splice(
+            index..index,
+            std::iter::once(Line::Rule).chain(items.iter().copied().map(Line::Item)),
+        );
+        self
     }
 
     /// The menu of the project at `project`, opened with its corner at `at`.
@@ -274,8 +336,15 @@ impl Menu {
             lines.extend(group.iter().map(|item| Line::Item(*item)));
         }
         let menu = cx.entity().downgrade();
-        let interceptor = cx.intercept_keystrokes(move |event, _, cx| {
+        let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
             if let Some(menu) = menu.upgrade() {
+                if menu
+                    .read(cx)
+                    .owner
+                    .is_some_and(|owner| owner != window.window_handle())
+                {
+                    return;
+                }
                 let keystroke = &event.keystroke;
                 if !keystroke.modifiers.modified() {
                     match keystroke.key.as_str() {
@@ -294,6 +363,8 @@ impl Menu {
             }
         });
         Self {
+            owner: None,
+            pinned: false,
             target,
             lines,
             reviewers,
@@ -350,7 +421,7 @@ impl Menu {
         let title = if self.reviewers.is_empty() {
             TITLE + ROW
         } else {
-            TITLE + (RULE_AROUND * 2. + 1.) + self.reviewers.len() as f32 * ROW
+            TITLE + (RULE_AROUND * 2. + 1.) + (self.reviewers.len() + 1) as f32 * ROW
         };
         PAD_TOP + title + PAD_BOTTOM
     }
@@ -467,6 +538,10 @@ impl Menu {
         let Target::Session { project, session } = self.target else {
             unreachable!("only a session's menu offers a review");
         };
+        if reviewer == self.reviewers.len() {
+            cx.emit(MenuEvent::Run(MenuAction::ReviewScope { project, session }));
+            return;
+        }
         cx.emit(MenuEvent::Run(MenuAction::Review {
             project,
             session,
@@ -478,7 +553,7 @@ impl Menu {
     /// while one of them is lit, and over the menu's lines otherwise.
     fn step(&mut self, by: i32, cx: &mut Context<Self>) {
         if let Some(current) = self.reviewer {
-            let count = (self.reviewers.len() as i32).max(1);
+            let count = self.reviewers.len() as i32 + 1;
             self.reviewer = Some((current as i32 + by).rem_euclid(count) as usize);
         } else {
             let items: Vec<usize> = self
@@ -562,7 +637,11 @@ impl Menu {
         let colors = shell_colors(cx);
         let chosen = self.highlighted == Some(index);
         let (key, glyph, accent, more) = item.face();
-        let name = t!(key).to_string();
+        let name = if self.pinned && item == Item::Pin {
+            super::workbench::tr("ui.unpin_project").into()
+        } else {
+            t!(key).to_string()
+        };
         div()
             .id(numbered("menu-entry", index))
             .test_support()
@@ -658,12 +737,42 @@ impl Menu {
                         )
                     })
                     .when(!self.reviewers.is_empty(), |menu| {
-                        menu.child(rule(cx)).children(
-                            self.reviewers
-                                .iter()
-                                .enumerate()
-                                .map(|(index, agent)| self.reviewer(agent, index, cx)),
-                        )
+                        menu.child(rule(cx))
+                            .children(
+                                self.reviewers
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, agent)| self.reviewer(agent, index, cx)),
+                            )
+                            .child(
+                                div()
+                                    .id("review-scope")
+                                    .test_support()
+                                    .relative()
+                                    .mx(px(BAR_SIDE))
+                                    .h(px(ROW))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .pl(px(SIDE - BAR_SIDE))
+                                    .cursor_pointer()
+                                    .when(self.reviewer == Some(self.reviewers.len()), |line| {
+                                        line.child(bar(cx))
+                                    })
+                                    .child(label(
+                                        super::workbench::tr("ui.custom_scope"),
+                                        12.,
+                                        FontWeight::NORMAL,
+                                        colors.menu_text,
+                                    ))
+                                    .on_hover(cx.listener(|s, on: &bool, _, c| {
+                                        s.reviewer = on.then_some(s.reviewers.len());
+                                        c.notify()
+                                    }))
+                                    .on_click(cx.listener(|s, _, _, c| {
+                                        s.review_with(s.reviewers.len(), c)
+                                    })),
+                            )
                     }),
             )
             .into_any_element()
@@ -698,6 +807,13 @@ impl Menu {
                 } else {
                     colors.menu_text
                 },
+            ))
+            .child(div().flex_1())
+            .child(label(
+                super::workbench::tr("ui.plan_first"),
+                10.,
+                FontWeight::NORMAL,
+                colors.menu_icon,
             ))
             .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                 this.reviewer = on.then_some(index);

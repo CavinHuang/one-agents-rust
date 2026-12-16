@@ -147,7 +147,7 @@ fn a_project_without_a_session_says_how_to_start(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         onerust_ui::set_locale("en");
         window.render_frame(cx);
-        assert!(window.try_find("workspace-placeholder").is_none());
+        assert!(window.try_find("terminal").is_none());
         assert!(window.find("ready-stage").visible());
         assert_eq!(
             window.find("change-folder").label(),
@@ -307,16 +307,16 @@ fn navigation_buttons_switch_the_main_pane(cx: &mut TestAppContext) {
     let (window, shell) = support::open_shell(cx, DESKTOP);
 
     cx.update_window(window.into(), |_, window, cx| {
-        assert!(window.find("workspace-placeholder").visible());
+        assert!(window.find("terminal").visible());
 
         window.click("nav-dashboard", cx);
         assert_eq!(shell.read(cx).route(), Route::Dashboard);
-        assert!(window.find("dashboard-placeholder").visible());
+        assert!(window.find("dashboard").visible());
         assert!(window.try_find("title-session-group").is_none());
 
         window.click("nav-mission-control", cx);
         assert_eq!(shell.read(cx).route(), Route::MissionControl);
-        assert!(window.find("mission-control-placeholder").visible());
+        assert!(window.find("mission-control").visible());
         assert!(window.find("title-status-pill").visible());
     })
     .unwrap();
@@ -362,7 +362,7 @@ fn the_title_bar_follows_the_route(cx: &mut TestAppContext) {
         assert_eq!(window.find("title-tab").label(), Some("Dashboard"));
         assert!(window.try_find("title-system-load").is_none());
         assert!(window.try_find("session-history").is_none());
-        assert!(window.find("dashboard-refresh").visible());
+        assert!(window.find("usage-refresh").visible());
 
         window.click("nav-mission-control", cx);
         window.render_frame(cx);

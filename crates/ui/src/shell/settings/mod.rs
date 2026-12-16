@@ -2,11 +2,13 @@
 //! and the chosen tab's sections on the right. A change applies at once. The
 //! close control, Escape or a click outside the dialog closes it, and while
 //! it is up nothing behind it takes the keys.
+mod accounts;
 pub mod agents;
 pub mod appearance;
 pub mod controls;
 pub mod general;
 
+use crate::shell::widgets::ui;
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::assets::IconName;
@@ -145,14 +147,31 @@ impl Tab {
 pub enum SettingsEvent {
     /// A choice changed. The shell keeps it and applies what has an effect.
     Changed(Prefs),
+    Guide,
+
+    Diagnostics,
+
+    Connection(usize, usize),
+    About,
     Close,
 }
 
 /// The settings while they are open. The shell creates them with the choices
 /// as they stand and drops them when they close.
 pub struct Settings {
+    pub(super) profiles: Vec<super::workbench::Profile>,
+    account: Option<accounts::Editor>,
+    removal: Option<usize>,
+    permissions_open: bool,
+    pub(super) permissions: [u8; 2],
+    auth: Option<(usize, bool)>,
+    pub(super) profile_backup: Option<(Option<usize>, super::workbench::Profile)>,
+
+    font_open: bool,
+    feedback: Option<String>,
     prefs: Prefs,
     /// Each agent and what the detection found of it.
+    pub(super) synced: [bool; 6],
     agents: Vec<(Agent, Detection)>,
     tab: Tab,
     /// How far down the sections are scrolled.
@@ -190,10 +209,23 @@ impl Settings {
         let bypass = field(&t!("settings.proxy_bypass_placeholder"), cx);
         let address = field(&t!("settings.proxy_address_placeholder"), cx);
         let settings = cx.entity().downgrade();
-        let interceptor = cx.intercept_keystrokes(move |event, _, cx| {
+        let owner = window.window_handle();
+        let interceptor = cx.intercept_keystrokes(move |event, w, cx| {
+            if owner != w.window_handle() {
+                return;
+            }
             if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
                 if let Some(settings) = settings.upgrade() {
-                    settings.update(cx, |settings, cx| settings.close(cx));
+                    settings.update(cx, |s, c| {
+                        if s.account.take().is_some() {
+                            c.notify()
+                        } else if s.font_open {
+                            s.font_open = false;
+                            c.notify()
+                        } else {
+                            s.close(c)
+                        }
+                    });
                 }
                 // The keystroke is the dialog's, even when a field has the focus.
                 cx.stop_propagation();
@@ -201,7 +233,17 @@ impl Settings {
         });
         Self {
             prefs,
+            profiles: Vec::new(),
+            account: None,
+            removal: None,
+            permissions_open: false,
+            permissions: [0, 1],
+            auth: None,
+            profile_backup: None,
+            synced: super::native::DEFAULT_TOOLS,
             agents: found,
+            font_open: false,
+            feedback: None,
             tab: Tab::Appearance,
             offset: 0.,
             content: Rc::default(),
@@ -213,6 +255,46 @@ impl Settings {
         }
     }
 
+    pub(super) fn sync_preferences(&mut self, prefs: Prefs, c: &mut Context<Self>) {
+        self.prefs = prefs;
+        c.notify()
+    }
+    pub(super) fn refresh_language(
+        &mut self,
+        locale: super::Locale,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        self.prefs.locale = locale;
+        self.bypass.update(c, |i, c| {
+            i.set_placeholder(t!("settings.proxy_bypass_placeholder").to_string(), w, c)
+        });
+        self.address.update(c, |i, c| {
+            i.set_placeholder(t!("settings.proxy_address_placeholder").to_string(), w, c)
+        });
+        self.feedback = None;
+        c.notify();
+    }
+    pub(super) fn fields(&self, cx: &gpui_kit::App) -> [String; 2] {
+        [
+            self.address.read(cx).value().to_string(),
+            self.bypass.read(cx).value().to_string(),
+        ]
+    }
+    pub(super) fn restore_fields(
+        &mut self,
+        values: &[String; 2],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (field, value) in [&self.address, &self.bypass].into_iter().zip(values) {
+            field.update(cx, |i, c| i.set_value(value.clone(), w, c));
+        }
+    }
+    pub(super) fn feedback(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.feedback = Some(text.into());
+        cx.notify()
+    }
     /// The choices as they stand now.
     pub fn prefs(&self) -> Prefs {
         self.prefs
@@ -235,6 +317,10 @@ impl Settings {
 
     /// Show `tab` from its top.
     pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.feedback = None;
+        self.font_open = false;
+        self.account = None;
+        self.removal = None;
         self.tab = tab;
         self.offset = 0.;
         cx.notify();
@@ -351,9 +437,12 @@ impl Settings {
                     div()
                         .id("settings-tally")
                         .test_support()
-                        .aria_label(t!("settings.agents_tally", count = agents::tally()))
+                        .aria_label(t!(
+                            "settings.agents_tally",
+                            count = agents::tally(&self.agents, &self.synced)
+                        ))
                         .child(controls::line(
-                            &agents::tally(),
+                            &agents::tally(&self.agents, &self.synced),
                             11.,
                             FontWeight::NORMAL,
                             colors.faint,
@@ -370,6 +459,8 @@ impl Settings {
         let colors = settings_colors(cx);
         div()
             .id("settings-about")
+            .cursor_pointer()
+            .on_click(cx.listener(|_, _, _, c| c.emit(SettingsEvent::About)))
             .test_support()
             .ml(px(COLUMN_INSET))
             .mr(px(ABOUT_INSET))
@@ -557,7 +648,10 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = settings_colors(cx);
         let window = window.bounds();
-        let size = fit(window.size);
+        let factor = self.prefs.scale.factor();
+        let mut size = fit(window.size);
+        size.width = px((WIDTH * factor).min(window.size.width.as_f32() - MARGIN * 2.));
+        size.height = px((HEIGHT * factor).min(window.size.height.as_f32() - MARGIN * 2.));
         self.viewport = (size.height.as_f32() - FRAME * 2. - HEADER - RULE - SHADOW).max(0.);
         self.offset = self.clamp(self.offset);
 
@@ -630,6 +724,32 @@ impl Render for Settings {
                                     .child(self.sections(cx)),
                             ),
                     )
+                    .when_some(self.feedback.clone(), |v, text| {
+                        v.child(
+                            div()
+                                .id("settings-feedback")
+                                .occlude()
+                                .test_support()
+                                .absolute()
+                                .bottom(px(18.))
+                                .right(px(24.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(colors.card)
+                                .bg(colors.button_fill)
+                                .px(px(12.))
+                                .py(px(8.))
+                                .text_size(ui(12.))
+                                .text_color(colors.text)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, c| {
+                                    c.stop_propagation();
+                                    this.feedback = None;
+                                    c.notify()
+                                }))
+                                .child(format!("{text}    ×")),
+                        )
+                    })
                     // Over everything in the dialog: the glow under the line
                     // along the top.
                     .child(

@@ -345,22 +345,80 @@ impl SceneTints {
     }
 }
 
-struct Palette(&'static ShellColors);
-
+/// One immutable set per theme. Canvas paint callbacks may outlive the render
+/// pass, so the seven palettes are shared across windows and test contexts.
+struct Palette(usize);
 impl Global for Palette {}
-
-/// The shell's colors. Call [`init`] first.
-pub fn shell_colors(cx: &App) -> &'static ShellColors {
-    cx.global::<Palette>().0
+type Colors = (ShellColors, SettingsColors);
+fn variants() -> &'static [Colors; 7] {
+    use crate::shell::prefs::{DEFAULT_THEME, THEMES};
+    static COLORS: std::sync::OnceLock<[Colors; 7]> = std::sync::OnceLock::new();
+    COLORS.get_or_init(|| {
+        let file: serde_json::Value = serde_json::from_str(DARK_THEME).expect("invalid theme");
+        let shell: ShellColors =
+            serde_json::from_value(file["shell"].clone()).expect("shell colors");
+        let studio: SettingsColors =
+            serde_json::from_value(file["settings"].clone()).expect("settings colors");
+        std::array::from_fn(|index| {
+            let (mut s, mut t) = (shell, studio);
+            if index == DEFAULT_THEME {
+                return (s, t);
+            }
+            let (_, base, tint) = THEMES[index];
+            let bg = Hsla::from(gpui_kit::rgb(base));
+            let accent = Hsla::from(gpui_kit::rgb(tint));
+            let shade = |delta: f32| Hsla {
+                l: (bg.l + delta).clamp(0., 1.),
+                ..bg
+            };
+            let wash = |alpha: f32| bg.blend(accent.opacity(alpha));
+            s.dock = shade(-0.02);
+            s.capsule = shade(0.01);
+            s.session_selected_top = wash(0.26);
+            s.session_selected_bottom = wash(0.12);
+            s.session_selected_border = wash(0.55);
+            s.target_fill = wash(0.12);
+            s.target_border = wash(0.3);
+            s.new_session_fill = wash(0.24);
+            s.new_session_border = wash(0.55);
+            s.project_group = shade(0.015);
+            s.project_selected = wash(0.12);
+            s.project_selected_top = wash(0.17);
+            s.palette_fill = shade(-0.024);
+            s.palette_accent = accent;
+            s.palette_bar_fill = wash(0.19);
+            s.palette_bar_border = wash(0.47);
+            s.palette_sheen = accent;
+            s.menu_fill = shade(-0.01);
+            s.menu_hover_fill = wash(0.22);
+            s.menu_hover_border = wash(0.24);
+            s.quota_fill = shade(-0.025);
+            s.quota_fill_bottom = shade(-0.04);
+            t.fill = shade(-0.01);
+            t.header = shade(-0.025);
+            t.body = shade(-0.03);
+            t.accent = accent;
+            t.accent_text = accent;
+            t.sheen = accent;
+            t.card = shade(0.08);
+            t.selected_fill = wash(0.19);
+            t.selected_border = wash(0.57);
+            t.segment_border = wash(0.47);
+            t.field_fill = shade(0.03);
+            t.button_fill = wash(0.12);
+            t.step_fill = wash(0.22);
+            (s, t)
+        })
+    })
 }
-
-struct Studio(&'static SettingsColors);
-
-impl Global for Studio {}
-
-/// The settings dialog's colors. Call [`init`] first.
+pub(crate) fn select(index: usize, cx: &mut App) {
+    cx.set_global(Palette(index))
+}
+pub fn shell_colors(cx: &App) -> &'static ShellColors {
+    &variants()[cx.global::<Palette>().0].0
+}
 pub fn settings_colors(cx: &App) -> &'static SettingsColors {
-    cx.global::<Studio>().0
+    &variants()[cx.global::<Palette>().0].1
 }
 
 /// Load the dark theme, make it the active one and publish the shell colors.
@@ -375,12 +433,5 @@ pub fn init(cx: &mut App) {
         .clone();
     Theme::global_mut(cx).dark_theme = dark;
     Theme::change(ThemeMode::Dark, None, cx);
-    let file: serde_json::Value =
-        serde_json::from_str(DARK_THEME).expect("themes/onerust-dark.json is a valid theme file");
-    let shell = serde_json::from_value(file["shell"].clone())
-        .expect("themes/onerust-dark.json has shell colors");
-    let settings = serde_json::from_value(file["settings"].clone())
-        .expect("themes/onerust-dark.json has settings colors");
-    cx.set_global(Palette(Box::leak(Box::new(shell))));
-    cx.set_global(Studio(Box::leak(Box::new(settings))));
+    select(crate::shell::prefs::DEFAULT_THEME, cx);
 }

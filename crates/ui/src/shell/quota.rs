@@ -3,6 +3,7 @@
 //! how ready it is, shows what is left of a window of its quota and when the
 //! window resets, and ends with the way to the dashboard. Escape or a press
 //! outside closes it; its own key aside, the shell goes on working under it.
+use crate::shell::widgets::ui;
 use gpui_kit::{
     AnyElement, Bounds, BoxShadow, Context, Corners, EventEmitter, FontWeight, Hsla,
     InteractiveElement, MouseButton, MouseDownEvent, PaintQuad, ParentElement, Pixels, Render,
@@ -132,11 +133,20 @@ impl EventEmitter<QuotaEvent> for QuotaCard {}
 impl QuotaCard {
     /// A card about `agent`, whose session has been running for `running_for`,
     /// with the quota `quota`.
-    pub fn new(agent: Agent, running_for: String, quota: Quota, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        agent: Agent,
+        running_for: String,
+        quota: Quota,
+        owner: gpui_kit::AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Escape is the card's. Every other key goes on to what has the
         // focus, as it would without the card.
         let card = cx.entity().downgrade();
-        let interceptor = cx.intercept_keystrokes(move |event, _, cx| {
+        let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != owner {
+                return;
+            }
             let Some(card) = card.upgrade() else {
                 return;
             };
@@ -279,7 +289,7 @@ impl QuotaCard {
                     .items_center()
                     .child(
                         label(&window, 13., FontWeight::SEMIBOLD, colors.quota_window)
-                            .line_height(px(FIGURE_LINE))
+                            .line_height(ui(FIGURE_LINE))
                             .id("quota-window")
                             .test_support()
                             .aria_label(window),
@@ -287,7 +297,7 @@ impl QuotaCard {
                     .child(div().w(px(AFTER_WINDOW)).flex_shrink_0())
                     .child(
                         label(&resets, 11., FontWeight::NORMAL, colors.quota_detail)
-                            .line_height(px(FIGURE_LINE))
+                            .line_height(ui(FIGURE_LINE))
                             .id("quota-resets")
                             .test_support()
                             .aria_label(resets),
@@ -299,7 +309,7 @@ impl QuotaCard {
                     .items_center()
                     .child(
                         label(&left, 10., FontWeight::NORMAL, colors.quota_label)
-                            .line_height(px(FIGURE_LINE))
+                            .line_height(ui(FIGURE_LINE))
                             .id("quota-left-label")
                             .test_support()
                             .aria_label(left),
@@ -307,7 +317,7 @@ impl QuotaCard {
                     .child(div().w(px(BEFORE_FIGURE)).flex_shrink_0())
                     .child(
                         label(&figure, 17., FontWeight::BOLD, colors.quota_figure)
-                            .line_height(px(FIGURE_LINE))
+                            .line_height(ui(FIGURE_LINE))
                             .id("quota-left")
                             .test_support()
                             .aria_label(figure),

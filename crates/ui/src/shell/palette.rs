@@ -2,6 +2,7 @@
 //! shell can do, in groups. What is typed narrows the list, the arrow keys
 //! move the highlight and Enter runs what it is on. It closes on Escape, on a
 //! click outside and once a command ran.
+use crate::shell::widgets::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -12,8 +13,12 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-use super::widgets::{VEIL, icon, initial, label, mono, paint_frame};
+use super::widgets::{VEIL, icon, label, mono, paint_frame};
 use super::{AppShell, Preset, SidebarMode, shortcuts};
+use super::{
+    prefs::{Locale, THEMES},
+    workbench::tr,
+};
 use crate::{placeholder::SHELL, theme::shell_colors};
 
 /// The palette's width, and how far below the top of the window it opens.
@@ -73,6 +78,10 @@ pub enum Group {
     Start,
     Workspace,
     Backdrop,
+    Language,
+    Themes,
+    Agents,
+    Application,
 }
 
 impl Group {
@@ -81,6 +90,10 @@ impl Group {
             Self::Start => t!("palette.section.start"),
             Self::Workspace => t!("palette.section.workspace"),
             Self::Backdrop => t!("palette.section.backdrop"),
+            Self::Language => tr("ui.language").into(),
+            Self::Themes => tr("ui.themes").into(),
+            Self::Agents => tr("ui.agents_connections").into(),
+            Self::Application => tr("ui.application").into(),
         }
         .to_string()
     }
@@ -98,15 +111,35 @@ pub enum CommandId {
     ToggleRail,
     NextWaiting,
     Scene(Preset),
+    Project,
+    Files,
+    Recent,
+    History,
+    Previous,
+    Find,
+    Handoff,
+    Fork,
+    Review,
+    Restore,
+    Zoom(i8),
+    Language(Locale),
+    Theme(usize),
+    Agents,
+    Guide,
+    Diagnostics,
+    About,
+    NewWindow,
+    Shortcuts,
+    CheckUpdate,
+    DataDir,
+    Config(usize),
+    Repair(usize),
+    Scale(super::prefs::Scale),
+    Install(usize),
+    AddAccount,
+    Rescan,
     /// Freeze the scene, or let it move again.
     Still(bool),
-}
-
-/// An agent's mark: its initial in its color.
-#[derive(Debug, Clone)]
-struct Mark {
-    letter: String,
-    tint: Hsla,
 }
 
 /// One thing the palette can run.
@@ -123,7 +156,7 @@ pub struct Command {
     /// The icon in front of it, unless it starts an agent.
     icon: Option<IconName>,
     /// The agent it starts, when it starts one.
-    mark: Option<Mark>,
+    mark: Option<crate::placeholder::Agent>,
 }
 
 /// Everything the palette lists for the shell as it is now, group by group:
@@ -142,10 +175,7 @@ pub fn commands(shell: &AppShell) -> Vec<Command> {
             // The plain shell has a key of its own.
             shortcut: (index == SHELL).then_some(shortcuts::SHELL_KEY),
             icon: None,
-            mark: Some(Mark {
-                letter: agent.name.chars().next().unwrap_or('?').to_string(),
-                tint: agent.tint,
-            }),
+            mark: Some(agent.clone()),
         })
         .collect();
     let mut add = |id, title: String, description: String, shortcut, icon| {
@@ -159,6 +189,20 @@ pub fn commands(shell: &AppShell) -> Vec<Command> {
             mark: None,
         })
     };
+    add(
+        CommandId::Handoff,
+        tr("ui.hand_off_to_a_new_session").into(),
+        tr("ui.carry_over_progress_and_the_next").into(),
+        None,
+        IconName::Split,
+    );
+    add(
+        CommandId::Project,
+        tr("ui.new_or_open_project").into(),
+        tr("ui.choose_a_folder_and_an_agent").into(),
+        None,
+        IconName::Folder,
+    );
     add(
         CommandId::Dashboard,
         t!("palette.dashboard").to_string(),
@@ -211,6 +255,49 @@ pub fn commands(shell: &AppShell) -> Vec<Command> {
         Some(shortcuts::SETTINGS_KEY),
         IconName::Settings,
     );
+    for (id, title, key) in [
+        (
+            CommandId::Files,
+            tr("ui.project_files_and_changes"),
+            Some("⌘O"),
+        ),
+        (CommandId::Recent, tr("ui.recent_projects"), None),
+        (CommandId::History, tr("menu.history"), Some("⌘D")),
+        (CommandId::Previous, tr("ui.previous_session"), Some("⌘[")),
+        (CommandId::Find, tr("ui.find_in_terminal"), Some("⌘F")),
+        (CommandId::Fork, tr("ui.fork_session"), None),
+        (CommandId::Review, tr("menu.independent_review"), None),
+        (
+            CommandId::Restore,
+            tr("ui.restore_closed_session"),
+            Some("⇧⌘T"),
+        ),
+        (CommandId::Zoom(1), tr("menu.zoom_in"), Some("⌘+")),
+        (CommandId::Zoom(-1), tr("menu.zoom_out"), Some("⌘−")),
+        (CommandId::Zoom(0), tr("ui.reset_zoom"), Some("⌘0")),
+        (CommandId::NewWindow, tr("ui.new_window"), Some("⌘T")),
+    ] {
+        let (description, icon) = match id {
+            CommandId::NewWindow => (tr("ui.open_a_separate_workspace"), IconName::Layers),
+            CommandId::History => (
+                tr("ui.view_or_reuse_past_requests"),
+                IconName::RotateCcwClock,
+            ),
+            CommandId::Files => (tr("ui.browse_files_and_local_edits"), IconName::Folder),
+            CommandId::Zoom(0) => (tr("ui.use_the_default_font_size"), IconName::RotateCw),
+            CommandId::Zoom(_) => (tr("ui.current_terminal_only"), IconName::Sparkles),
+            CommandId::Fork => (tr("ui.continue_in_parallel"), IconName::Split),
+            CommandId::Review => (
+                tr("ui.ask_another_agent_to_review_changes"),
+                IconName::BadgeCheck,
+            ),
+            CommandId::Recent | CommandId::Restore | CommandId::Previous => {
+                ("", IconName::RotateCcwClock)
+            }
+            _ => ("", IconName::Search),
+        };
+        add(id, title.into(), description.into(), key, icon);
+    }
     for (preset, icon) in [
         (Preset::Rainy, IconName::CloudRain),
         (Preset::Fireflies, IconName::Sparkles),
@@ -250,6 +337,113 @@ pub fn commands(shell: &AppShell) -> Vec<Command> {
             }),
             mark: None,
         });
+    }
+    let mut extra = |group, id, title: &str, icon| {
+        commands.push(Command {
+            id,
+            group,
+            title: title.into(),
+            description: String::new(),
+            shortcut: None,
+            icon: Some(icon),
+            mark: None,
+        });
+    };
+    for l in Locale::ALL {
+        extra(
+            Group::Language,
+            CommandId::Language(l),
+            l.name(),
+            IconName::Settings,
+        )
+    }
+    for (i, (name, _, _)) in THEMES.iter().enumerate() {
+        extra(Group::Themes, CommandId::Theme(i), name, IconName::Palette)
+    }
+    extra(
+        Group::Agents,
+        CommandId::Agents,
+        tr("ui.manage_agents_and_accounts"),
+        IconName::Bot,
+    );
+    extra(
+        Group::Agents,
+        CommandId::Rescan,
+        tr("ui.rescan_connections"),
+        IconName::RefreshCw,
+    );
+    extra(
+        Group::Agents,
+        CommandId::AddAccount,
+        tr("ui.add_account_action"),
+        IconName::Plus,
+    );
+    for (index, agent) in shell.data().agents.iter().enumerate().take(SHELL) {
+        let (id, label) = if shell.ui.installed[index] {
+            (CommandId::Repair(index), tr("ui.check_setup"))
+        } else {
+            (CommandId::Install(index), tr("ui.installation_guide"))
+        };
+        extra(
+            Group::Agents,
+            id,
+            &format!("{label} · {}", agent.name),
+            IconName::Bot,
+        );
+        if shell.ui.installed[index] {
+            extra(
+                Group::Agents,
+                CommandId::Config(index),
+                &format!("{} · {}", tr("ui.configuration"), agent.name),
+                IconName::Folder,
+            );
+        }
+    }
+    extra(
+        Group::Application,
+        CommandId::DataDir,
+        tr("ui.data_directory"),
+        IconName::Folder,
+    );
+    extra(
+        Group::Application,
+        CommandId::CheckUpdate,
+        tr("ui.check_for_updates"),
+        IconName::RefreshCw,
+    );
+    extra(
+        Group::Application,
+        CommandId::Shortcuts,
+        tr("menu.keyboard"),
+        IconName::Command,
+    );
+    extra(
+        Group::Application,
+        CommandId::Guide,
+        tr("menu.setup_guide"),
+        IconName::Sparkles,
+    );
+    extra(
+        Group::Application,
+        CommandId::Diagnostics,
+        tr("ui.diagnostics"),
+        IconName::Settings,
+    );
+    extra(
+        Group::Application,
+        CommandId::About,
+        tr("ui.about_onerust"),
+        IconName::Settings,
+    );
+    for cmd in &mut commands {
+        if let CommandId::Theme(i) = cmd.id {
+            cmd.description = if shell.prefs.theme == i {
+                tr("ui.in_use")
+            } else {
+                tr("ui.preview_with_and_apply_with_return")
+            }
+            .into();
+        }
     }
     commands
 }
@@ -333,6 +527,7 @@ fn reveal(offset: f32, viewport: f32, top: f32, height: f32) -> f32 {
 
 /// What the palette asks the shell for.
 pub enum PaletteEvent {
+    Preview(Option<usize>),
     /// Run a command. The palette closes before it runs.
     Run(CommandId),
     Close,
@@ -424,7 +619,18 @@ impl Palette {
         self.matched = (0..self.commands.len())
             .filter(|&index| matches(&self.commands[index], query))
             .collect();
-        self.lines = layout(&self.commands, &self.matched);
+        self.lines = if query.trim().is_empty() {
+            layout(&self.commands, &self.matched)
+        } else {
+            self.matched
+                .iter()
+                .enumerate()
+                .map(|(i, index)| Line {
+                    row: Row::Item(*index),
+                    top: LIST_PADDING_TOP + i as f32 * ROW_HEIGHT,
+                })
+                .collect()
+        };
         self.selected = 0;
         self.offset = 0.;
     }
@@ -434,6 +640,12 @@ impl Palette {
         offset.clamp(0., (content_height(&self.lines) - self.viewport).max(0.))
     }
 
+    fn preview(&self, cx: &mut Context<Self>) {
+        cx.emit(PaletteEvent::Preview(match self.selected() {
+            Some(CommandId::Theme(i)) => Some(i),
+            _ => None,
+        }))
+    }
     /// Move the highlight by `step` commands, around the ends of the list,
     /// and scroll after it.
     fn select_by(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -450,6 +662,7 @@ impl Palette {
         if let Some(line) = line {
             self.offset = reveal(self.offset, self.viewport, line.top, ROW_HEIGHT);
         }
+        self.preview(cx);
         cx.notify();
     }
 
@@ -459,6 +672,7 @@ impl Palette {
     fn hover(&mut self, selected: usize, cx: &mut Context<Self>) {
         if self.selected != selected && selected < self.matched.len() {
             self.selected = selected;
+            self.preview(cx);
             cx.notify();
         }
     }
@@ -508,6 +722,7 @@ impl Render for Palette {
         let query = self.input.read(cx).value().to_string();
         if query != self.query {
             self.filter(&query);
+            self.preview(cx);
         }
         let colors = shell_colors(cx);
         let veil = cx.theme().background.opacity(VEIL);
@@ -663,23 +878,37 @@ impl Palette {
                     .position(|&matched| matched == index)
                     .unwrap_or_default();
                 let selected = position == self.selected;
-                let lead: AnyElement = match &command.mark {
-                    Some(mark) => div()
+                let lead: AnyElement = if let CommandId::Theme(i) = command.id {
+                    let tint = super::workbench::color(THEMES[i].2);
+                    div()
                         .size(px(MARK))
-                        .flex_shrink_0()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(tint)
                         .flex()
-                        .items_center()
                         .justify_center()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(mark.tint)
-                        .child(initial(&mark.letter, MARK * 1.05))
+                        .items_center()
+                        .child(div().size(px(6.)).rounded_full().bg(tint))
+                        .into_any_element()
+                } else {
+                    match &command.mark {
+                        Some(mark) => div()
+                            .size(px(MARK))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(mark.tint)
+                            .child(super::widgets::agent_initial(mark, MARK * 1.05))
+                            .into_any_element(),
+                        None => icon(
+                            command.icon.unwrap_or(IconName::Circle),
+                            13.,
+                            colors.palette_muted,
+                        )
                         .into_any_element(),
-                    None => icon(
-                        command.icon.unwrap_or(IconName::Circle),
-                        13.,
-                        colors.palette_muted,
-                    )
-                    .into_any_element(),
+                    }
                 };
                 place(line.top, ROW_HEIGHT)
                     .id(ElementId::NamedInteger("palette-item".into(), index as u64))
@@ -772,8 +1001,8 @@ fn search(
                     Input::new(input)
                         .appearance(false)
                         .p_0()
-                        .text_size(px(14.))
-                        .line_height(px(SEARCH_HEIGHT)),
+                        .text_size(ui(14.))
+                        .line_height(ui(SEARCH_HEIGHT)),
                 )
                 // The field draws no placeholder of its own: this one takes
                 // the palette's color.
@@ -786,8 +1015,8 @@ fn search(
                             .h_full()
                             .flex()
                             .items_center()
-                            .text_size(px(14.))
-                            .line_height(px(SEARCH_HEIGHT))
+                            .text_size(ui(14.))
+                            .line_height(ui(SEARCH_HEIGHT))
                             .text_color(colors.palette_muted)
                             .child(placeholder.to_string()),
                     )

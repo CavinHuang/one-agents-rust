@@ -2,11 +2,10 @@
 //! of the sidebar. The rest of the shell reads the summary too: when a session
 //! waits for the user, the dock, the horizon, the divider's handle and the
 //! window's edge take that state's color.
+use crate::shell::widgets::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::{
-    App, Context, Div, FontWeight, Hsla, Styled, TestSupportExt as _, div, prelude::*, px,
-};
+use gpui_kit::{Context, Div, FontWeight, Hsla, Styled, TestSupportExt as _, div, prelude::*, px};
 use rust_i18n::t;
 
 use super::AppShell;
@@ -138,7 +137,7 @@ pub(super) fn render(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> im
             .flex()
             .items_center()
             .flex_shrink_0()
-            .pl(px(13.))
+            .pl(ui(13.))
             .child(
                 div()
                     .id("dock-lamp")
@@ -167,13 +166,25 @@ pub(super) fn render(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> im
         .when(lit.is_none(), |dock| {
             dock.border_t_1().border_color(theme.border)
         })
-        .when(lit.is_some(), |dock| dock.pt(px(1.)))
-        .pr(px(14.))
+        .when(lit.is_some(), |dock| dock.pt(ui(1.)))
+        .pr(ui(14.))
         .child(message)
         .child(div().flex_1())
-        .child(icon(IconName::Command, 14., colors.secondary_text))
+        .child(
+            div()
+                .id("dock-palette")
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, w, c| this.toggle_palette(w, c)))
+                .child(icon(IconName::Command, 14., colors.secondary_text)),
+        )
         .child(div().w(px(10.)))
-        .child(icon(IconName::PanelLeft, 14., colors.secondary_text))
+        .child(
+            div()
+                .id("dock-rail")
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, c| this.toggle_rail(c)))
+                .child(icon(IconName::PanelLeft, 14., colors.secondary_text)),
+        )
         .child(div().w(px(10.)))
         .child(
             div()
@@ -192,10 +203,12 @@ pub(super) fn render(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> im
 
 /// The dock's message while a session waits for the user: a capsule in the
 /// color of that state, ending in the key that leads to what the session needs.
-fn waiting_pill(text: &str, color: Hsla, cx: &App) -> impl IntoElement {
+fn waiting_pill(text: &str, color: Hsla, cx: &Context<AppShell>) -> impl IntoElement {
     let colors = shell_colors(cx);
     div()
         .id("dock-pill")
+        .cursor_pointer()
+        .on_click(cx.listener(|s, _, _, c| s.next_waiting(c)))
         .test_support()
         .flex_shrink_0()
         .flex()
@@ -209,8 +222,8 @@ fn waiting_pill(text: &str, color: Hsla, cx: &App) -> impl IntoElement {
             color.opacity(PILL_FILL[0]),
             color.opacity(PILL_FILL[1]),
         ))
-        .pl(px(12.))
-        .pr(px(8.))
+        .pl(ui(12.))
+        .pr(ui(8.))
         .child(
             div()
                 .id("dock-lamp")
@@ -238,7 +251,7 @@ fn waiting_pill(text: &str, color: Hsla, cx: &App) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(2.))
+                .rounded(ui(2.))
                 .border_1()
                 .border_color(color.opacity(CAP_BORDER))
                 .bg(horizontal(colors.dock_cap_left, colors.dock_cap_right))
@@ -457,12 +470,27 @@ mod tests {
     /// Two projects with two sessions each, four statuses around the corners.
     fn snapshot(statuses: Vec<(&str, SessionStatus)>) -> Snapshot {
         let project = |name: &str, sessions: &[(&str, SessionStatus)]| Project {
+            path: String::new(),
+            pinned: false,
+            collapsed: false,
             name: name.into(),
             tint: rgb(0xffffff).into(),
             sessions: sessions
                 .iter()
                 .map(|(agent, status)| Session {
                     title: None,
+                    automatic_title: None,
+                    id: 0,
+                    source: None,
+                    account: None,
+                    font_size: None,
+                    mode: 0,
+                    hide_tip: false,
+                    show_starters: false,
+                    activity: Default::default(),
+                    prompts: vec![],
+                    draft: String::new(),
+                    attachments: Default::default(),
                     agent: Agent {
                         name: (*agent).into(),
                         tint: rgb(0xffffff).into(),

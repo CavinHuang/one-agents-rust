@@ -19,11 +19,19 @@ fn an_unknown_language_falls_back_to_english() {
 }
 
 #[test]
-fn both_languages_translate_the_same_keys_with_the_same_placeholders() {
+fn all_languages_translate_the_same_keys_with_the_same_placeholders() {
     let english = translations(include_str!("../locales/en.yml"));
     let chinese = translations(include_str!("../locales/zh-CN.yml"));
     assert!(!english.is_empty());
     assert_eq!(english, chinese);
+    for source in [
+        include_str!("../locales/zh-TW.yml"),
+        include_str!("../locales/ja.yml"),
+        include_str!("../locales/ko.yml"),
+        include_str!("../locales/es.yml"),
+    ] {
+        assert_eq!(english, translations(source));
+    }
 }
 
 /// The keys of a locale file, each mapped to the placeholders its text fills.
@@ -71,6 +79,19 @@ fn collect_keys(dir: &std::path::Path, keys: &mut Vec<String>) {
             collect_keys(&path, keys);
         } else if path.extension().is_some_and(|extension| extension == "rs") {
             let source = std::fs::read_to_string(&path).expect("a Rust file can be read");
+            keys.extend(
+                source
+                    .match_indices("tr(\"")
+                    // The suffix of push_str and other identifiers is not a translation call.
+                    .filter(|(at, _)| {
+                        !source[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                    })
+                    .filter_map(|(at, prefix)| {
+                        source[at + prefix.len()..]
+                            .split_once('"')
+                            .map(|(key, _)| key.to_string())
+                    }),
+            );
             keys.extend(
                 source
                     .match_indices("t!(")

@@ -654,55 +654,70 @@ fn the_way_back_to_the_defaults_touches_the_looks_and_nothing_else(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn what_is_not_built_yet_does_nothing(cx: &mut TestAppContext) {
+fn appearance_and_connection_previews_respond_without_leaving_the_workspace(
+    cx: &mut TestAppContext,
+) {
     let _language = support::lock_language();
     let (window, shell) = support::open_shell(cx, DESKTOP);
     open(cx, window.into());
-    let route = shows(cx, &shell, |shell| shell.route());
-    let before = prefs(cx, &shell);
-
-    // The font and the steps of the interface's size are shown, and choose
-    // nothing yet.
+    click(cx, window.into(), numbered("settings-theme", 1));
+    assert_eq!(prefs(cx, &shell).theme, 1);
     scroll(cx, window.into(), 5000.);
     click(cx, window.into(), "settings-font");
+    click(cx, window.into(), numbered("font-option", 1));
     click(cx, window.into(), numbered("settings-scale", 0));
-
-    // The proxy's ways to look again and to try the connection, and all that
-    // is about the system's permissions. Both are under the fold.
+    assert_eq!(prefs(cx, &shell).font, 1);
+    assert_eq!(
+        prefs(cx, &shell).scale,
+        onerust_ui::shell::prefs::Scale::Compact
+    );
     show(cx, window.into(), Tab::General);
     scroll(cx, window.into(), 5000.);
     for id in [
         "settings-proxy-refresh",
         "settings-proxy-test",
         "settings-permissions-check",
-        "settings-permissions-details",
-        "settings-diagnostics",
         "settings-data-dir",
-        "settings-onboarding",
     ] {
         click(cx, window.into(), id);
+        click(cx, window.into(), "settings-feedback");
     }
-
-    // The agents' ways to look again, to connect, to repair, to add an
-    // account and to take a folder over.
+    click(cx, window.into(), "settings-permissions-details");
+    scroll(cx, window.into(), 5000.);
+    click(cx, window.into(), "permission-notify");
+    click(cx, window.into(), "settings-feedback");
+    click(cx, window.into(), "settings-permissions-details");
+    scroll(cx, window.into(), 5000.);
+    for id in ["settings-diagnostics", "settings-onboarding"] {
+        click(cx, window.into(), id);
+        assert!(!up(cx, &shell));
+        click(cx, window.into(), "panel-close");
+        open(cx, window.into());
+        show(cx, window.into(), Tab::General);
+        scroll(cx, window.into(), 5000.);
+    }
     show(cx, window.into(), Tab::Agents);
+    click(cx, window.into(), numbered("settings-agents-repair", 0));
+    click(cx, window.into(), "setup-repair");
+    click(cx, window.into(), numbered("connection", 2));
+    click(cx, window.into(), "setup-done");
+    open(cx, window.into());
+    show(cx, window.into(), Tab::Agents);
+    click(cx, window.into(), "settings-agents-recheck");
+    click(cx, window.into(), "settings-feedback");
     for (kind, index) in [
-        ("settings-agents-repair", 0),
         ("settings-agents-account", 1),
         ("settings-agents-account", 3),
         ("settings-agents-import", 3),
     ] {
         click(cx, window.into(), numbered(kind, index));
+        assert!(up(cx, &shell));
+        click(cx, window.into(), "cancel-account");
     }
-    for id in ["settings-agents-recheck", "settings-agents-connect"] {
-        click(cx, window.into(), id);
-    }
-
-    // Nothing was chosen, nothing was left and nothing else was opened.
-    assert_eq!(prefs(cx, &shell), before);
-    assert_eq!(shows(cx, &shell, |shell| shell.route()), route);
-    assert!(up(cx, &shell));
-    assert!(shows(cx, &shell, |shell| shell.palette().is_none()));
+    click(cx, window.into(), "settings-agents-connect");
+    assert!(!up(cx, &shell));
+    click(cx, window.into(), "panel-close");
+    assert_eq!(shows(cx, &shell, |s| s.route()), Route::Workspace);
 }
 
 #[gpui_kit::test]
@@ -812,4 +827,238 @@ fn the_settings_stand_over_the_shell_without_moving_it(cx: &mut TestAppContext) 
     assert_eq!(route, Route::Workspace);
     open(cx, window.into());
     assert_eq!(shows(cx, &shell, |shell| shell.route()), route);
+}
+
+#[gpui_kit::test]
+fn inline_profiles_edit_choose_and_remove_in_the_small_window(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, MINIMUM);
+    let w = window.into();
+    open(cx, w);
+    show(cx, w, Tab::Agents);
+    click(cx, w, numbered("settings-agents-account", 1));
+    assert!(up(cx, &shell));
+    click(cx, w, "profile-expose");
+    click(cx, w, "profile-save");
+    click(cx, w, "settings-feedback");
+    click(cx, w, numbered("edit-profile", 0));
+    click(cx, w, "profile-login");
+    click(cx, w, "settings-feedback");
+    click(cx, w, "auth-deny");
+    click(cx, w, "auth-accept");
+    click(cx, w, "auth-accept");
+    click(cx, w, numbered("reauth", 0));
+    click(cx, w, "auth-cancel");
+    press(cx, w, "escape");
+    click(cx, w, "wheel-launch");
+    click(cx, w, numbered("wheel-agent", 1));
+    click(cx, w, numbered("account", 0));
+    assert_eq!(
+        shows(cx, &shell, |s| s
+            .data()
+            .focused_session()
+            .unwrap()
+            .account
+            .clone())
+        .as_deref(),
+        Some("Account 2")
+    );
+    open(cx, w);
+    show(cx, w, Tab::Agents);
+    click(cx, w, numbered("remove-profile", 0));
+    click(cx, w, numbered("remove-profile", 0));
+    cx.update_window(w, |_, w, c| {
+        w.render_frame(c);
+        assert!(w.try_find(numbered("edit-profile", 0)).is_none());
+        w.click("restore-profile", c);
+        assert!(w.find(numbered("edit-profile", 0)).visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn all_six_languages_can_be_selected_without_closing_settings(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, MINIMUM);
+    open(cx, window.into());
+    show(cx, window.into(), Tab::General);
+    for (locale, title) in Locale::ALL
+        .into_iter()
+        .zip(["通用", "General", "一般", "一般", "일반", "General"])
+    {
+        click(cx, window.into(), locale.key());
+        assert_eq!(prefs(cx, &shell).locale, locale);
+        cx.update_window(window.into(), |_, w, c| {
+            draw(w, c);
+            assert_eq!(w.find(tab(1)).label(), Some(title));
+            for lang in Locale::ALL {
+                assert!(w.find(lang.key()).visible());
+            }
+        })
+        .unwrap();
+    }
+    onerust_ui::set_locale("en");
+}
+
+#[gpui_kit::test]
+fn setup_failure_proxy_retry_and_cancel_do_not_install_software(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, DESKTOP);
+    let w = window.into();
+    open(cx, w);
+    show(cx, w, Tab::General);
+    scroll(cx, w, 5000.);
+    click(cx, w, numbered("settings-proxy", Proxy::Custom as usize));
+    click(cx, w, "settings-onboarding");
+    click(cx, w, "panel-confirm");
+    click(cx, w, numbered("guide-path", 0));
+    click(cx, w, numbered("guide-install", 3));
+    click(cx, w, "install-confirm");
+    click(cx, w, "cancel-install");
+    click(cx, w, "continue-install");
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    click(cx, w, "install-proxy");
+    assert_eq!(in_settings(cx, &shell, |s| s.tab()), Tab::General);
+    scroll(cx, w, 5000.);
+    click(cx, w, numbered("settings-proxy", Proxy::System as usize));
+    press(cx, w, "escape");
+    click(cx, w, "install-retry");
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    click(cx, w, numbered("guide-status", 3));
+    click(cx, w, "status-toggle");
+    click(cx, w, "status-back");
+    click(cx, w, "panel-confirm");
+    click(cx, w, numbered("choose-agent", 3));
+    click(cx, w, "panel-confirm");
+    assert_eq!(shows(cx, &shell, |s| s.data().projects.len()), 1);
+    assert_eq!(
+        shows(cx, &shell, |s| s
+            .data()
+            .focused_session()
+            .unwrap()
+            .agent
+            .name
+            .clone()),
+        "Kimi Code"
+    );
+}
+
+#[gpui_kit::test]
+fn guide_shell_recent_directory_and_install_back_preserve_workspace(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, MINIMUM);
+    let w = window.into();
+    open(cx, w);
+    show(cx, w, Tab::Agents);
+    click(cx, w, "settings-agents-connect");
+    click(cx, w, "guide-shell");
+    click(cx, w, numbered("guide-path", 0));
+    click(cx, w, numbered("guide-install", 4));
+    click(cx, w, "install-back");
+    click(cx, w, "panel-confirm");
+    click(cx, w, "guide-back");
+    click(cx, w, "guide-shell");
+    click(cx, w, "panel-confirm");
+    cx.update(|c| {
+        let data = shell.read(c).data();
+        assert_eq!(data.projects.len(), 1);
+        assert_eq!(data.focused_session().unwrap().agent.name, "Shell");
+        assert_eq!(data.sessions().count(), 2);
+    });
+}
+
+#[gpui_kit::test]
+fn disabling_copy_on_select_still_allows_manual_history_copy(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, _) = support::open_shell(cx, DESKTOP);
+    let w = window.into();
+    cx.simulate_input(w, "history");
+    cx.simulate_keystrokes(w, "enter");
+    open(cx, w);
+    show(cx, w, Tab::General);
+    click(cx, w, "settings-copy");
+    press(cx, w, "escape");
+    cx.update_window(w, |_, window, c| {
+        c.write_to_clipboard(gpui_kit::ClipboardItem::new_string("unchanged".into()));
+        window.click(numbered("terminal-line", 0), c);
+        assert_eq!(
+            c.read_from_clipboard().unwrap().text().unwrap(),
+            "unchanged"
+        );
+        window.press("cmd-c", c);
+        assert_eq!(c.read_from_clipboard().unwrap().text().unwrap(), "history");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn diagnostics_preview_update_drop_and_clean_install(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, _) = support::open_shell(cx, DESKTOP);
+    let w = window.into();
+    let scenarios = |cx: &mut TestAppContext| {
+        open(cx, w);
+        show(cx, w, Tab::General);
+        scroll(cx, w, 5000.);
+        click(cx, w, "settings-diagnostics");
+        click(cx, w, "samples");
+    };
+    scenarios(cx);
+    click(cx, w, numbered("source", 2));
+    click(cx, w, "drop-cancel");
+    scenarios(cx);
+    click(cx, w, "sample-update");
+    click(cx, w, "check-update");
+    click(cx, w, "stop-update");
+    click(cx, w, "check-update");
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(4));
+    cx.run_until_parked();
+    click(cx, w, "restart-preview");
+    scenarios(cx);
+    click(cx, w, "zero-tools");
+    click(cx, w, numbered("first-tool", 3));
+    click(cx, w, "install-confirm");
+    click(cx, w, numbered("switch-target", 4));
+    click(cx, w, "switch-install");
+    click(cx, w, "install-background");
+    click(cx, w, "background-install");
+    click(cx, w, "cancel-install");
+    click(cx, w, "stop-install");
+}
+
+#[gpui_kit::test]
+fn failed_update_can_return_from_proxy_and_retry(cx: &mut TestAppContext) {
+    let _lang = support::lock_language();
+    let (win, _) = support::open_shell(cx, DESKTOP);
+    let w = win.into();
+    open(cx, w);
+    show(cx, w, Tab::General);
+    scroll(cx, w, 5000.);
+    click(cx, w, numbered("settings-proxy", Proxy::Custom as usize));
+    click(cx, w, "settings-diagnostics");
+    click(cx, w, "samples");
+    click(cx, w, "sample-update");
+    click(cx, w, "check-update");
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    click(cx, w, "update-proxy");
+    scroll(cx, w, 5000.);
+    click(cx, w, numbered("settings-proxy", Proxy::System as usize));
+    press(cx, w, "escape");
+    click(cx, w, "check-update");
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(4));
+    cx.run_until_parked();
+    click(cx, w, "restart-preview");
 }

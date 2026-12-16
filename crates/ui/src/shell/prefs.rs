@@ -4,8 +4,33 @@ use rust_i18n::{locale, t};
 
 use super::backdrop::{Backdrop, Preset};
 
-/// The theme chosen until the user picks another: the first of them.
-pub const DEFAULT_THEME: usize = 0;
+/// The default theme matches the reference workspace.
+pub const DEFAULT_THEME: usize = 2;
+pub const FONTS: [&str; 4] = ["Menlo", "Monaco", "SF Mono", "Courier New"];
+pub const THEMES: [(&str, u32, u32); 7] = [
+    ("Catppuccin Mocha", 0x1e1e2e, 0xcba6f7),
+    ("Tokyo Night", 0x1a1b26, 0x7aa2f7),
+    ("Dracula", 0x282a36, 0xc9a7f8),
+    ("Nord", 0x2e3440, 0x88c0d0),
+    ("Gruvbox Dark", 0x282828, 0xfabd2f),
+    ("Rosé Pine", 0x191724, 0xebbcba),
+    ("Kanagawa Wave", 0x1f1f28, 0x7e9cd8),
+];
+pub fn apply_theme(index: usize, cx: &mut gpui_kit::App) {
+    let (_, surface, accent) = THEMES[index];
+    crate::theme::select(index, cx);
+    gpui_kit::component::Theme::update(cx, |t| {
+        t.background = gpui_kit::rgb(surface).into();
+        t.sidebar = gpui_kit::rgb(if index == DEFAULT_THEME {
+            0x252732
+        } else {
+            surface - 0x040404
+        })
+        .into();
+        t.accent = gpui_kit::rgb(accent).into();
+    });
+    cx.refresh_windows();
+}
 
 /// Whether the strips at the window's right edge are shown, and for which
 /// sessions.
@@ -45,6 +70,19 @@ pub enum Proxy {
 }
 
 impl Proxy {
+    /// Validate the preview field without making a connection.
+    pub(super) fn valid(self, address: &str) -> bool {
+        self != Self::Custom
+            || ["http://", "https://", "socks5://"]
+                .into_iter()
+                .any(|scheme| {
+                    address.trim().strip_prefix(scheme).is_some_and(|host| {
+                        !host.is_empty()
+                            && !host.starts_with('/')
+                            && !host.contains(char::is_whitespace)
+                    })
+                })
+    }
     /// Every mode, in the order the settings list them.
     pub const ALL: [Self; 3] = [Self::System, Self::Custom, Self::Off];
 
@@ -69,6 +107,9 @@ pub enum Scale {
 }
 
 impl Scale {
+    pub fn factor(self) -> f32 {
+        [0.9, 1., 1.1, 1.2][self as usize]
+    }
     /// Every step, in the order the settings list them.
     pub const ALL: [Self; 4] = [Self::Compact, Self::Standard, Self::Roomy, Self::ExtraLarge];
 
@@ -89,17 +130,32 @@ impl Scale {
 pub enum Locale {
     ZhCn,
     En,
+    ZhTw,
+    Ja,
+    Ko,
+    Es,
 }
 
 impl Locale {
     /// Every language, in the order the settings list them.
-    pub const ALL: [Locale; 2] = [Locale::ZhCn, Locale::En];
+    pub const ALL: [Locale; 6] = [
+        Self::ZhCn,
+        Self::En,
+        Self::ZhTw,
+        Self::Ja,
+        Self::Ko,
+        Self::Es,
+    ];
 
     /// What rust-i18n calls the language.
     pub fn code(self) -> &'static str {
         match self {
             Self::ZhCn => "zh-CN",
             Self::En => "en",
+            Self::ZhTw => "zh-TW",
+            Self::Ja => "ja",
+            Self::Ko => "ko",
+            Self::Es => "es",
         }
     }
 
@@ -108,6 +164,10 @@ impl Locale {
         match self {
             Self::ZhCn => "简体中文",
             Self::En => "English",
+            Self::ZhTw => "繁體中文",
+            Self::Ja => "日本語",
+            Self::Ko => "한국어",
+            Self::Es => "Español",
         }
     }
 
@@ -116,6 +176,10 @@ impl Locale {
         match self {
             Self::ZhCn => "settings-locale-zh-cn",
             Self::En => "settings-locale-en",
+            Self::ZhTw => "settings-locale-zh-tw",
+            Self::Ja => "settings-locale-ja",
+            Self::Ko => "settings-locale-ko",
+            Self::Es => "settings-locale-es",
         }
     }
 
@@ -141,6 +205,7 @@ pub struct Prefs {
     pub still: bool,
     /// The terminal's font size, in points.
     pub font_size: u8,
+    pub font: usize,
     pub scale: Scale,
     /// Whether the projects and sessions that were open come back at launch.
     pub restore_workspace: bool,
@@ -164,6 +229,7 @@ impl Prefs {
         self.scene = defaults.scene;
         self.still = defaults.still;
         self.font_size = defaults.font_size;
+        self.font = defaults.font;
         self.scale = defaults.scale;
     }
 }
@@ -178,6 +244,7 @@ impl Default for Prefs {
             scene: backdrop.preset(),
             still: backdrop.eco(),
             font_size: 18,
+            font: 0,
             scale: Scale::Standard,
             restore_workspace: true,
             copy_on_select: true,
@@ -196,7 +263,7 @@ mod tests {
     #[test]
     fn the_interface_is_always_in_a_language_it_knows() {
         let codes: Vec<_> = Locale::ALL.iter().map(|locale| locale.code()).collect();
-        assert_eq!(codes, ["zh-CN", "en"]);
+        assert_eq!(codes, ["zh-CN", "en", "zh-TW", "ja", "ko", "es"]);
         assert!(Locale::ALL.contains(&Locale::current()));
     }
 

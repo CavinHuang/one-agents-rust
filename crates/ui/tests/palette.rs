@@ -153,18 +153,17 @@ fn the_palette_lists_what_the_shell_can_do_group_by_group(cx: &mut TestAppContex
 
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
-        // Six agents to start, six things the workspace does, five scenes and
-        // the switch that freezes the one showing.
-        assert_eq!(window.find("palette-count").label(), Some("18"));
+        // Launch, workspace, backdrop, languages, themes, connections and app actions.
+        assert_eq!(window.find("palette-count").label(), Some("62"));
         for (index, name) in ["Start", "Workspace", "Backdrop"].iter().enumerate() {
             assert_eq!(window.find(heading(index as u64)).label(), Some(*name));
         }
         assert_eq!(window.find(item(0)).label(), Some("Start Antigravity"));
         assert_eq!(window.find(item(5)).label(), Some("Start Shell"));
-        assert_eq!(window.find(item(6)).label(), Some("Open the dashboard"));
-        assert_eq!(window.find(item(11)).label(), Some("Open the settings"));
-        assert_eq!(window.find(item(17)).label(), Some("Freeze the scene"));
-        assert!(window.try_find(item(18)).is_none());
+        assert_eq!(window.find(item(8)).label(), Some("Open the dashboard"));
+        assert_eq!(window.find(item(13)).label(), Some("Open the settings"));
+        assert_eq!(window.find(item(31)).label(), Some("Freeze the scene"));
+        assert!(window.try_find(item(62)).is_none());
     })
     .unwrap();
 }
@@ -177,10 +176,10 @@ fn the_commands_follow_the_shell_as_it_is(cx: &mut TestAppContext) {
     open(cx, window.into());
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
-        assert_eq!(window.find(item(8)).label(), Some("Hide the sidebar"));
-        assert_eq!(window.find(item(11)).label(), Some("Open the settings"));
+        assert_eq!(window.find(item(10)).label(), Some("Hide the sidebar"));
+        assert_eq!(window.find(item(13)).label(), Some("Open the settings"));
         assert_eq!(
-            window.find(item(12)).label(),
+            window.find(item(26)).label(),
             Some("Scene: Rain on the Glass")
         );
     })
@@ -197,10 +196,10 @@ fn the_commands_follow_the_shell_as_it_is(cx: &mut TestAppContext) {
     open(cx, window.into());
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
-        assert_eq!(window.find(item(8)).label(), Some("Show the sidebar"));
+        assert_eq!(window.find(item(10)).label(), Some("Show the sidebar"));
         // A plain surface has no frame to keep, and nothing names it.
-        assert_eq!(window.find("palette-count").label(), Some("17"));
-        assert!(window.try_find(item(17)).is_none());
+        assert_eq!(window.find("palette-count").label(), Some("61"));
+        assert!(window.try_find(item(61)).is_none());
     })
     .unwrap();
 }
@@ -211,7 +210,7 @@ fn what_is_typed_narrows_the_list_and_its_count(cx: &mut TestAppContext) {
     let (window, shell) = support::open_shell(cx, DESKTOP);
     open(cx, window.into());
 
-    cx.simulate_input(window.into(), "CODEX");
+    cx.simulate_input(window.into(), "START CODEX");
     assert_eq!(matched(cx, &shell), 1);
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
@@ -220,7 +219,7 @@ fn what_is_typed_narrows_the_list_and_its_count(cx: &mut TestAppContext) {
         // The rest of the list is gone, group names included.
         assert!(window.try_find(item(0)).is_none());
         assert!(window.try_find(heading(1)).is_none());
-        assert_eq!(window.find(heading(0)).label(), Some("Start"));
+        assert!(window.try_find(heading(0)).is_none());
     })
     .unwrap();
 
@@ -250,13 +249,13 @@ fn the_arrows_move_the_highlight_around_the_list_and_after_it_the_list_scrolls(
     // The highlight starts on the first command and wraps around both ends.
     assert_eq!(highlighted(cx, &shell), Some(CommandId::Agent(0)));
     press(cx, window.into(), "up");
-    assert_eq!(highlighted(cx, &shell), Some(CommandId::Still(true)));
+    assert_eq!(highlighted(cx, &shell), Some(CommandId::About));
     // The last command sits far under the list's window: the list scrolls
     // down until its bottom is the list's.
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
         let list = window.find("palette-list").bounds();
-        let last = window.find(item(17)).bounds();
+        let last = window.find(item(61)).bounds();
         assert!(near(last.bottom().as_f32(), list.bottom().as_f32()));
     })
     .unwrap();
@@ -288,7 +287,7 @@ fn the_arrows_move_the_highlight_around_the_list_and_after_it_the_list_scrolls(
     // Three more steps cross a group's name to the ninth command, whose
     // bottom is under the window: the list moves down by the difference.
     press(cx, window.into(), "down down down");
-    assert_eq!(highlighted(cx, &shell), Some(CommandId::ToggleSidebar));
+    assert_eq!(highlighted(cx, &shell), Some(CommandId::Dashboard));
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
         let list = window.find("palette-list").bounds();
@@ -303,7 +302,8 @@ fn the_arrows_move_the_highlight_around_the_list_and_after_it_the_list_scrolls(
 fn enter_runs_what_the_highlight_is_on_and_closes_the_palette(cx: &mut TestAppContext) {
     let (window, shell) = support::open_shell(cx, DESKTOP);
     open(cx, window.into());
-    press(cx, window.into(), "up enter");
+    cx.simulate_input(window.into(), "freeze");
+    press(cx, window.into(), "enter");
 
     assert!(shows(cx, &shell, |shell| shell.palette().is_none()));
     assert!(shows(cx, &shell, |shell| shell.backdrop().eco()));
@@ -324,7 +324,7 @@ fn escape_closes_the_palette_and_the_shell_takes_the_keys_back(cx: &mut TestAppC
     // The shell has the focus again: its key works at once, and the palette
     // opens empty.
     press(cx, window.into(), "cmd-k");
-    assert_eq!(matched(cx, &shell), 18);
+    assert_eq!(matched(cx, &shell), 62);
 }
 
 #[gpui_kit::test]
@@ -340,7 +340,8 @@ fn a_click_outside_closes_the_palette_and_a_click_on_a_command_runs_it(cx: &mut 
     assert!(shows(cx, &shell, |shell| shell.palette().is_none()));
 
     open(cx, window.into());
-    cx.update_window(window.into(), |_, window, cx| window.click(item(6), cx))
+    cx.simulate_input(window.into(), "dashboard");
+    cx.update_window(window.into(), |_, window, cx| window.click(item(8), cx))
         .unwrap();
     assert!(shows(cx, &shell, |shell| shell.palette().is_none()));
     assert_eq!(shows(cx, &shell, |shell| shell.route()), Route::Dashboard);
@@ -384,7 +385,7 @@ fn the_pointer_moves_the_highlight_and_the_wheel_scrolls_the_list(cx: &mut TestA
             ScrollDelta::Pixels(point(px(0.), px(5000.))),
             cx,
         );
-        let last = window.find(item(17)).bounds();
+        let last = window.find(item(61)).bounds();
         assert!(near(last.bottom().as_f32(), list.bottom().as_f32()));
     })
     .unwrap();
@@ -408,16 +409,28 @@ fn a_command_of_the_palette_does_what_its_key_does(cx: &mut TestAppContext) {
         Preset::Starfall
     );
 
-    // A session is started, and the palette that named it is gone.
+    // An unavailable tool opens the installer without starting a session.
     open(cx, window.into());
     cx.simulate_input(window.into(), "start grok");
+    press(cx, window.into(), "enter");
+    cx.update_window(window.into(), |_, w, c| {
+        draw(w, c);
+        assert!(w.find("install-confirm").visible());
+        assert_eq!(shell.read(c).data().sessions().count(), 1);
+        w.click("install-back", c);
+        w.click("skip-guide", c);
+    })
+    .unwrap();
+    // Installed tools launch directly.
+    open(cx, window.into());
+    cx.simulate_input(window.into(), "start codex");
     press(cx, window.into(), "enter");
     assert!(shows(cx, &shell, |shell| shell.palette().is_none()));
     assert!(shows(cx, &shell, |shell| {
         let data = shell.data();
         data.projects[0].sessions.len() == 2
             && data.focused == (0, 1)
-            && data.projects[0].sessions[1].agent.name == "Grok"
+            && data.projects[0].sessions[1].agent.name == "Codex"
             && data.projects[0].sessions[1].status == SessionStatus::Ready
     }));
 }
@@ -478,16 +491,16 @@ fn the_keys_switch_the_sidebar_and_the_views(cx: &mut TestAppContext) {
         shows(cx, &shell, |shell| shell.sidebar().mode),
         SidebarMode::Full
     );
-    press(cx, window.into(), "cmd-d");
+    press(cx, window.into(), "cmd-shift-d");
     assert_eq!(shows(cx, &shell, |shell| shell.route()), Route::Dashboard);
-    press(cx, window.into(), "cmd-m");
+    press(cx, window.into(), "cmd-shift-m");
     assert_eq!(
         shows(cx, &shell, |shell| shell.route()),
         Route::MissionControl
     );
 
     // They work with the palette up too.
-    press(cx, window.into(), "cmd-k cmd-d");
+    press(cx, window.into(), "cmd-k cmd-shift-d");
     assert_eq!(shows(cx, &shell, |shell| shell.route()), Route::Dashboard);
     assert!(shows(cx, &shell, |shell| shell.palette().is_some()));
 }

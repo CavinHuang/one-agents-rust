@@ -24,12 +24,19 @@ const TRAFFIC_LIGHT_Y: f32 = 13.;
 /// Start the desktop application and block until its last window closes.
 pub fn run() {
     perf::mark_launch();
+    crate::set_locale("zh-CN");
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .run(|cx| {
             gpui_kit::init(cx);
             theme::init(cx);
             shell::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
             open_main_window(cx).detach_and_log_err(cx);
         });
 }

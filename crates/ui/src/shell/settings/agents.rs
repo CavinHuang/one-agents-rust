@@ -1,11 +1,14 @@
 //! The Agents tab: what was found of each agent's command line on this
 //! machine, and what can be done about it.
+use super::SettingsEvent;
+use crate::shell::widgets::ui;
+use crate::shell::workbench::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Corners, Div, FontWeight, Hsla, PaintQuad, ParentElement,
-    Pixels, Stateful, Styled, TestSupportExt as _, Window, canvas, div, fill, point, prelude::*,
-    px, size, white,
+    AnyElement, Bounds, Context, Corners, Div, FontWeight, Hsla, PaintQuad, ParentElement, Pixels,
+    Stateful, Styled, TestSupportExt as _, Window, canvas, div, fill, point, prelude::*, px, size,
+    white,
 };
 use rust_i18n::t;
 
@@ -48,13 +51,17 @@ const UNDER_ROWS: f32 = 10.;
 
 /// How many of the agents that are installed are connected, over how many
 /// are installed, as the tab's name in the column says it.
-pub(super) fn tally() -> String {
-    let agents = crate::placeholder::detections();
+pub(super) fn tally(agents: &[(Agent, Detection)], synced: &[bool; 6]) -> String {
     let installed = agents
         .iter()
-        .filter(|found| matches!(found, Detection::Installed { .. }))
+        .filter(|(_, found)| matches!(found, Detection::Installed { .. }))
         .count();
-    format!("{installed}/{installed}")
+    let connected = agents
+        .iter()
+        .zip(synced)
+        .filter(|((_, d), on)| **on && matches!(d, Detection::Installed { .. }))
+        .count();
+    format!("{connected}/{installed}")
 }
 
 /// The tab: a toolbar, a row for each agent, and under them when they were
@@ -69,7 +76,7 @@ pub(super) fn render(settings: &Settings, cx: &mut Context<Settings>) -> Div {
         .child(
             div()
                 .w_full()
-                .h(px(TOOLBAR))
+                .h(ui(TOOLBAR))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -83,49 +90,67 @@ pub(super) fn render(settings: &Settings, cx: &mut Context<Settings>) -> Div {
                     )
                     .min_w_0()
                     .flex_1()
-                    .pr(px(12.))
+                    .pr(ui(12.))
                     .truncate(),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(7.))
-                        .child(controls::button(
-                            "settings-agents-recheck",
-                            &t!("settings.agents_recheck"),
-                            controls::Emphasis::Normal,
-                            controls::face(TOOLBAR, 11., 12.),
-                            Some(IconName::RotateCw),
-                            cx,
-                        ))
-                        .child(controls::button(
-                            "settings-agents-connect",
-                            &t!("settings.agents_connect"),
-                            controls::Emphasis::Primary,
-                            controls::face(TOOLBAR, 11., 12.),
-                            None,
-                            cx,
-                        )),
+                        .gap(ui(7.))
+                        .child(
+                            controls::button(
+                                "settings-agents-recheck",
+                                &t!("settings.agents_recheck"),
+                                controls::Emphasis::Normal,
+                                controls::face(TOOLBAR, 11., 12.),
+                                Some(IconName::RotateCw),
+                                cx,
+                            )
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |s, _, _, c| {
+                                    s.feedback(tr("ui.sample_detection_refreshed"), c)
+                                },
+                            )),
+                        )
+                        .child(
+                            controls::button(
+                                "settings-agents-connect",
+                                &t!("settings.agents_connect"),
+                                controls::Emphasis::Primary,
+                                controls::face(TOOLBAR, 11., 12.),
+                                None,
+                                cx,
+                            )
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |_, _, _, c| c.emit(SettingsEvent::Guide))),
+                        ),
                 ),
         )
-        .child(div().h(px(UNDER_TOOLBAR)))
+        .child(div().h(ui(UNDER_TOOLBAR)))
+        .children(super::accounts::render(settings, cx))
+        .child(super::accounts::profiles(settings, cx))
         .child(
-            div().w_full().flex().flex_col().gap(px(ROW_GAP)).children(
+            div().w_full().flex().flex_col().gap(ui(ROW_GAP)).children(
                 settings
                     .agents
                     .iter()
                     .enumerate()
-                    .map(|(index, (agent, found))| row(index, agent, found, cx)),
+                    .map(|(index, (agent, found))| {
+                        row(index, agent, found, settings.synced[index], cx)
+                    }),
             ),
         )
-        .child(div().h(px(UNDER_ROWS)))
+        .child(div().h(ui(UNDER_ROWS)))
         .child(
             div()
                 .id("settings-agents-footer")
+                .cursor_pointer()
+                .on_click(cx.listener(|_, _, _, c| c.emit(SettingsEvent::Connection(0, 2))))
                 .test_support()
                 .w_full()
-                .h(px(16.))
+                .h(ui(16.))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -139,7 +164,7 @@ pub(super) fn render(settings: &Settings, cx: &mut Context<Settings>) -> Div {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(3.5))
+                        .gap(ui(3.5))
                         .child(icon(IconName::ChevronRight, 10., colors.accent_text))
                         .child(controls::line(
                             &t!("settings.agents_backups"),
@@ -154,7 +179,13 @@ pub(super) fn render(settings: &Settings, cx: &mut Context<Settings>) -> Div {
 /// An agent's row: its mark and name, badges for what was found of it, the
 /// buttons for what can be done, a note where there is one, and a banner
 /// where a folder of it is waiting to be taken over.
-fn row(index: usize, agent: &Agent, found: &Detection, cx: &App) -> AnyElement {
+fn row(
+    index: usize,
+    agent: &Agent,
+    found: &Detection,
+    synced: bool,
+    cx: &Context<Settings>,
+) -> AnyElement {
     let colors = settings_colors(cx);
     let mut badges = Vec::new();
     let mut buttons = Vec::new();
@@ -168,9 +199,13 @@ fn row(index: usize, agent: &Agent, found: &Detection, cx: &App) -> AnyElement {
             note_key,
         } => {
             badges.push(controls::badge(
-                colors.ok,
-                &t!("settings.agents_synced"),
-                true,
+                if synced { colors.ok } else { colors.neutral },
+                if synced {
+                    tr("settings.agents_synced")
+                } else {
+                    tr("guide.unlinked")
+                },
+                synced,
                 false,
                 cx,
             ));
@@ -186,14 +221,20 @@ fn row(index: usize, agent: &Agent, found: &Detection, cx: &App) -> AnyElement {
             if *accounts {
                 buttons.push(account(index, cx));
             }
-            buttons.push(controls::button(
-                controls::numbered("settings-agents-repair", index),
-                &t!("settings.agents_repair"),
-                controls::Emphasis::Normal,
-                controls::face(ROW_BUTTON, 9.5, 12.),
-                None,
-                cx,
-            ));
+            buttons.push(
+                controls::button(
+                    controls::numbered("settings-agents-repair", index),
+                    &t!("settings.agents_repair"),
+                    controls::Emphasis::Normal,
+                    controls::face(ROW_BUTTON, 9.5, 12.),
+                    None,
+                    cx,
+                )
+                .cursor_pointer()
+                .on_click(
+                    cx.listener(move |_, _, _, c| c.emit(SettingsEvent::Connection(index, 0))),
+                ),
+            );
             note = note_key.map(|key| t!(key).to_string());
         }
         Detection::Missing { configured } => {
@@ -215,10 +256,10 @@ fn row(index: usize, agent: &Agent, found: &Detection, cx: &App) -> AnyElement {
         .aria_label(agent.name.clone())
         .w_full()
         .relative()
-        .pl(px(ROW_SIDE))
-        .pr(px(ROW_END))
-        .pt(px(ROW_TOP))
-        .pb(px(ROW_BOTTOM))
+        .pl(ui(ROW_SIDE))
+        .pr(ui(ROW_END))
+        .pt(ui(ROW_TOP))
+        .pb(ui(ROW_BOTTOM))
         .flex()
         .flex_col()
         // The ground of the row, under everything on it.
@@ -232,7 +273,7 @@ fn row(index: usize, agent: &Agent, found: &Detection, cx: &App) -> AnyElement {
         )
         .child(
             div()
-                .h(px(FIRST_LINE))
+                .h(ui(FIRST_LINE))
                 .w_full()
                 .flex()
                 .items_center()
@@ -243,17 +284,17 @@ fn row(index: usize, agent: &Agent, found: &Detection, cx: &App) -> AnyElement {
                 .children(
                     badges
                         .into_iter()
-                        .map(|badge| div().flex_shrink_0().mr(px(9.)).child(badge)),
+                        .map(|badge| div().flex_shrink_0().mr(ui(9.)).child(badge)),
                 )
                 .child(div().flex_1())
                 .children(
                     buttons
                         .into_iter()
-                        .map(|button| div().flex_shrink_0().ml(px(6.)).child(button)),
+                        .map(|button| div().flex_shrink_0().ml(ui(6.)).child(button)),
                 ),
         )
         .when_some(note, |row, note| {
-            row.child(div().h(px(BETWEEN_LINES))).child(controls::line(
+            row.child(div().h(ui(BETWEEN_LINES))).child(controls::line(
                 &note,
                 11.5,
                 FontWeight::NORMAL,
@@ -261,9 +302,9 @@ fn row(index: usize, agent: &Agent, found: &Detection, cx: &App) -> AnyElement {
             ))
         })
         .when(takeover, |row| {
-            row.child(div().h(px(OVER_BANNER)))
+            row.child(div().h(ui(OVER_BANNER)))
                 .child(controls::rule(cx))
-                .child(div().h(px(UNDER_RULE)))
+                .child(div().h(ui(UNDER_RULE)))
                 .child(banner(index, cx))
         })
         .into_any_element()
@@ -413,7 +454,7 @@ fn corner_of(
 }
 
 /// The way to add an account to an agent.
-fn account(index: usize, cx: &App) -> ObservedElement<Stateful<Div>> {
+fn account(index: usize, cx: &Context<Settings>) -> ObservedElement<Stateful<Div>> {
     controls::button(
         controls::numbered("settings-agents-account", index),
         &t!("settings.agents_add_account"),
@@ -422,18 +463,20 @@ fn account(index: usize, cx: &App) -> ObservedElement<Stateful<Div>> {
         Some(IconName::Plus),
         cx,
     )
+    .cursor_pointer()
+    .on_click(cx.listener(move |s, _, w, c| s.open_account(index, None, w, c)))
 }
 
 /// The banner in an agent's row for a folder of it that was found: it can be
 /// taken over with one click.
-fn banner(index: usize, cx: &App) -> Div {
+fn banner(index: usize, cx: &Context<Settings>) -> Div {
     let colors = settings_colors(cx);
     div()
         .w_full()
-        .h(px(BANNER))
-        .pl(px(10.))
-        .pr(px(7.))
-        .rounded(px(8.))
+        .h(ui(BANNER))
+        .pl(ui(10.))
+        .pr(ui(7.))
+        .rounded(ui(8.))
         .border_1()
         .border_color(colors.banner.border)
         .bg(colors.banner.fill)
@@ -446,12 +489,16 @@ fn banner(index: usize, cx: &App) -> Div {
             FontWeight::SEMIBOLD,
             colors.banner.text,
         ))
-        .child(controls::button(
-            controls::numbered("settings-agents-import", index),
-            &t!("settings.agents_import"),
-            controls::Emphasis::Tone(colors.banner_button),
-            controls::face(BANNER_BUTTON, 9., 11.),
-            None,
-            cx,
-        ))
+        .child(
+            controls::button(
+                controls::numbered("settings-agents-import", index),
+                &t!("settings.agents_import"),
+                controls::Emphasis::Tone(colors.banner_button),
+                controls::face(BANNER_BUTTON, 9., 11.),
+                None,
+                cx,
+            )
+            .cursor_pointer()
+            .on_click(cx.listener(move |s, _, w, c| s.open_account(index, None, w, c))),
+        )
 }

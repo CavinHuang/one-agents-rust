@@ -14,11 +14,16 @@ use crate::{
     theme::shell_colors,
 };
 
+/// Measurements are specified at the default 13-point interface size.
+pub(crate) fn ui(points: f32) -> gpui_kit::Rems {
+    gpui_kit::rems(points / 13.)
+}
+
 /// One line of text in the interface font.
 pub(super) fn label(text: &str, size: f32, weight: FontWeight, color: Hsla) -> Div {
     div()
-        .text_size(px(size))
-        .line_height(px(size * 1.35))
+        .text_size(ui(size))
+        .line_height(ui(size * 1.35))
         .font_weight(weight)
         .text_color(color)
         .child(text.to_string())
@@ -33,8 +38,8 @@ pub(super) fn mono(text: &str, size: f32, color: Hsla, cx: &App) -> Div {
 pub(super) fn mono_weight(text: &str, size: f32, weight: FontWeight, color: Hsla, cx: &App) -> Div {
     div()
         .font_family(cx.theme().mono_font_family.clone())
-        .text_size(px(size))
-        .line_height(px(size * 1.35))
+        .text_size(ui(size))
+        .line_height(ui(size * 1.35))
         .font_weight(weight)
         .text_color(color)
         .child(text.to_string())
@@ -91,17 +96,28 @@ pub(super) fn lamp(status: SessionStatus, size: f32, cx: &App) -> Div {
 /// The first letter of a name, as an agent's mark shows it.
 pub(super) fn initial(letter: &str, size: f32) -> Div {
     div()
-        .text_size(px(size))
-        .line_height(px(size * 1.2))
+        .text_size(ui(size))
+        .line_height(ui(size * 1.2))
         .child(letter.to_string())
 }
 
-/// The agent's initial, in the agent's color.
+/// Compact marks for the built-in tools.
 pub(super) fn agent_initial(agent: &Agent, size: f32) -> Div {
-    initial(&agent.name.chars().next().unwrap_or('?').to_string(), size)
+    match agent.name.as_str() {
+        "Antigravity" => div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(super::main_pane::glyph(size / 7.7)),
+        "Codex" => initial("⬡", size),
+        "Claude Code" => initial("✳", size),
+        "Shell" => initial("›_", size * 0.75),
+        "Grok" => initial("∅", size),
+        _ => initial(&agent.name.chars().next().unwrap_or('?').to_string(), size),
+    }
 }
 
-/// An agent's mark: its initial in its own color, filling a square of `size`
+/// An agent's mark, filling a square of `size`
 /// points.
 pub(super) fn agent_mark(agent: &Agent, size: f32) -> Div {
     div()

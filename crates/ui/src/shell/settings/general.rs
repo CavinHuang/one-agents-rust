@@ -1,11 +1,14 @@
 //! The General tab: the language of the interface, the workspace and the
 //! terminal, the network proxy, and the permissions of the system.
+use super::SettingsEvent;
+use crate::shell::widgets::ui;
+use crate::shell::workbench::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, FontWeight, ParentElement, Stateful, Styled,
-    TestSupportExt as _, div, prelude::*, px,
+    TestSupportExt as _, div, prelude::*,
 };
 use rust_i18n::t;
 
@@ -50,11 +53,11 @@ pub(super) fn render(settings: &Settings, cx: &mut Context<Settings>) -> Div {
         .flex()
         .flex_col()
         .items_start()
-        .gap(px(SECTION_GAP))
+        .gap(ui(SECTION_GAP))
         .child(language(settings, cx))
         .child(workspace(settings, cx))
         .child(controls::lower(proxy(settings, cx)))
-        .child(controls::lower(permissions(cx)))
+        .child(controls::lower(permissions(settings, cx)))
 }
 
 /// The languages the interface speaks, each named in itself.
@@ -62,7 +65,8 @@ fn language(settings: &Settings, cx: &mut Context<Settings>) -> Div {
     let current = settings.prefs().locale;
     let chips = div()
         .flex()
-        .gap(px(CHIP_GAP))
+        .flex_wrap()
+        .gap(ui(CHIP_GAP))
         .children(Locale::ALL.iter().map(|locale| {
             let chosen = *locale == current;
             controls::action(
@@ -103,7 +107,7 @@ fn workspace(settings: &Settings, cx: &mut Context<Settings>) -> Div {
     let strips =
         div()
             .flex()
-            .gap(px(SEGMENT_GAP))
+            .gap(ui(SEGMENT_GAP))
             .children(
                 EdgeStrips::ALL
                     .into_iter()
@@ -214,7 +218,7 @@ fn toggled(
 fn proxy(settings: &Settings, cx: &mut Context<Settings>) -> Div {
     let prefs = settings.prefs();
     let colors = settings_colors(cx);
-    let modes = div().flex().mt(px(PROXY_OVER)).gap(px(PROXY_GAP)).children(
+    let modes = div().flex().mt(ui(PROXY_OVER)).gap(ui(PROXY_GAP)).children(
         Proxy::ALL.into_iter().enumerate().map(|(index, mode)| {
             let chosen = prefs.proxy == mode;
             controls::action(
@@ -245,7 +249,7 @@ fn proxy(settings: &Settings, cx: &mut Context<Settings>) -> Div {
             let found = div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(ui(8.))
                 .child(controls::dot(colors.ok))
                 .child(controls::line(
                     &t!("settings.proxy_system"),
@@ -267,104 +271,126 @@ fn proxy(settings: &Settings, cx: &mut Context<Settings>) -> Div {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(ui(8.))
                 .child(controls::dot(colors.neutral))
                 .child(controls::line(&off, 13., FontWeight::NORMAL, colors.label))
                 .into_any_element()
         }
     };
-    let options = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_start()
-        .child(
-            div()
-                .id("settings-proxy-state")
-                .test_support()
-                .w_full()
-                .h(px(STATE))
-                .pl(px(10.))
-                .pr(px(7.9))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(colors.card)
-                .bg(colors.field_fill)
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(state)
-                .child(controls::button(
-                    "settings-proxy-refresh",
-                    &t!("settings.proxy_refresh"),
-                    controls::Emphasis::Normal,
-                    controls::face(REFRESH, 6., 12.),
-                    Some(IconName::RotateCw),
-                    cx,
-                )),
-        )
-        .child(
-            div()
-                .w_full()
-                .mt(px(16.3))
-                .h(px(12.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(controls::line(
-                    &t!("settings.proxy_bypass"),
-                    12.,
-                    FontWeight::SEMIBOLD,
-                    colors.text,
-                ))
-                .child(controls::line(
-                    &t!("settings.proxy_bypass_hint"),
-                    10.5,
-                    FontWeight::NORMAL,
-                    colors.faint,
-                )),
-        )
-        .child(div().h(px(7.)))
-        .child(field(&settings.bypass, "settings-proxy-bypass", cx))
-        .child(div().h(px(12.8)))
-        .child(controls::rule(cx))
-        .child(
-            controls::row(
-                &t!("settings.proxy_for_shell"),
-                &t!("settings.proxy_for_shell_sub"),
-                controls::action(
-                    controls::switch_on(
-                        "settings-proxy-shell",
-                        &t!("settings.proxy_for_shell"),
-                        prefs.proxy_for_shell,
-                        false,
-                        cx,
+    let options =
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(
+                div()
+                    .id("settings-proxy-state")
+                    .test_support()
+                    .w_full()
+                    .h(ui(STATE))
+                    .pl(ui(10.))
+                    .pr(ui(7.9))
+                    .rounded(ui(8.))
+                    .border_1()
+                    .border_color(colors.card)
+                    .bg(colors.field_fill)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(state)
+                    .child(
+                        controls::button(
+                            "settings-proxy-refresh",
+                            &t!("settings.proxy_refresh"),
+                            controls::Emphasis::Normal,
+                            controls::face(REFRESH, 6., 12.),
+                            Some(IconName::RotateCw),
+                            cx,
+                        )
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |s, _, _, c| {
+                            s.feedback(tr("ui.sample_proxy_refreshed"), c)
+                        })),
                     ),
-                    cx.listener(|this, _, _, cx| {
-                        this.update(|prefs| prefs.proxy_for_shell = !prefs.proxy_for_shell, cx)
-                    }),
-                )
-                .into_any_element(),
-                cx,
             )
-            // The row ends sooner where the way to try the proxy follows it.
-            .pb(px(11.2)),
-        )
-        .child(div().h(px(2.)))
-        .child(controls::button(
-            "settings-proxy-test",
-            &t!("settings.proxy_test"),
-            controls::Emphasis::Normal,
-            controls::face(ROW_BUTTON, 10., 12.),
-            Some(IconName::Zap),
-            cx,
-        ))
-        .child(div().mt(px(15.2)).child(controls::line(
-            &t!("settings.proxy_footnote"),
-            11.5,
-            FontWeight::NORMAL,
-            colors.faint,
-        )));
+            .child(
+                div()
+                    .w_full()
+                    .mt(ui(16.3))
+                    .h(ui(12.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(controls::line(
+                        &t!("settings.proxy_bypass"),
+                        12.,
+                        FontWeight::SEMIBOLD,
+                        colors.text,
+                    ))
+                    .child(controls::line(
+                        &t!("settings.proxy_bypass_hint"),
+                        10.5,
+                        FontWeight::NORMAL,
+                        colors.faint,
+                    )),
+            )
+            .child(div().h(ui(7.)))
+            .child(field(&settings.bypass, "settings-proxy-bypass", cx))
+            .child(div().h(ui(12.8)))
+            .child(controls::rule(cx))
+            .child(
+                controls::row(
+                    &t!("settings.proxy_for_shell"),
+                    &t!("settings.proxy_for_shell_sub"),
+                    controls::action(
+                        controls::switch_on(
+                            "settings-proxy-shell",
+                            &t!("settings.proxy_for_shell"),
+                            prefs.proxy_for_shell,
+                            false,
+                            cx,
+                        ),
+                        cx.listener(|this, _, _, cx| {
+                            this.update(|prefs| prefs.proxy_for_shell = !prefs.proxy_for_shell, cx)
+                        }),
+                    )
+                    .into_any_element(),
+                    cx,
+                )
+                // The row ends sooner where the way to try the proxy follows it.
+                .pb(ui(11.2)),
+            )
+            .child(div().h(ui(2.)))
+            .child(
+                controls::button(
+                    "settings-proxy-test",
+                    &t!("settings.proxy_test"),
+                    controls::Emphasis::Normal,
+                    controls::face(ROW_BUTTON, 10., 12.),
+                    Some(IconName::Zap),
+                    cx,
+                )
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, _, _, c| {
+                    let address = s.address.read(c).value().to_string();
+                    let invalid = !s.prefs.proxy.valid(&address);
+                    s.feedback(
+                        if invalid {
+                            tr("ui.invalid_proxy_address")
+                        } else {
+                            tr("ui.preview_only_no_network_request")
+                        },
+                        c,
+                    )
+                })),
+            )
+            .child(div().mt(ui(15.2)).child(controls::line(
+                &t!("settings.proxy_footnote"),
+                11.5,
+                FontWeight::NORMAL,
+                colors.faint,
+            )));
     controls::section(
         controls::Form {
             head: controls::Head::Toolbar,
@@ -390,10 +416,10 @@ fn field(
         .id(key)
         .test_support()
         .w_full()
-        .h(px(FIELD))
-        .pl(px(13.))
-        .pr(px(8.))
-        .rounded(px(8.))
+        .h(ui(FIELD))
+        .pl(ui(13.))
+        .pr(ui(8.))
+        .rounded(ui(8.))
         .border_1()
         .border_color(colors.field_border)
         .bg(colors.field_fill)
@@ -403,48 +429,85 @@ fn field(
             Input::new(input)
                 .appearance(false)
                 .p_0()
-                .text_size(px(11.5))
-                .line_height(px(FIELD)),
+                .text_size(ui(11.5))
+                .line_height(ui(FIELD)),
         )
 }
 
 /// What the system lets the application do, and the ways to look after it.
-fn permissions(cx: &mut Context<Settings>) -> Div {
+fn permissions(settings: &Settings, cx: &mut Context<Settings>) -> Div {
     let colors = settings_colors(cx);
+    let summary = settings
+        .permissions
+        .iter()
+        .copied()
+        .max()
+        .filter(|state| *state >= 2)
+        .or_else(|| settings.permissions.contains(&0).then_some(0));
     let status = div()
         .w_full()
-        .py(px(7.))
+        .py(ui(7.))
         .flex()
         .items_center()
         .justify_between()
         .child(controls::status(
-            colors.ok,
-            &t!("settings.permissions_ready"),
+            if summary.is_none() {
+                colors.ok
+            } else {
+                colors.neutral
+            },
+            summary
+                .map(permission_text)
+                .unwrap_or_else(|| tr("settings.permissions_ready")),
             cx,
         ))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(7.))
-                .child(controls::button(
-                    "settings-permissions-check",
-                    &t!("settings.permissions_check"),
-                    controls::Emphasis::Normal,
-                    controls::face(SMALL_BUTTON, 10., 12.),
-                    None,
-                    cx,
-                ))
-                .child(controls::button(
-                    "settings-permissions-details",
-                    &t!("settings.permissions_details"),
-                    controls::Emphasis::Quiet,
-                    controls::face(SMALL_BUTTON, 10., 12.),
-                    None,
-                    cx,
-                )),
+                .gap(ui(7.))
+                .child(
+                    controls::button(
+                        "settings-permissions-check",
+                        &t!("settings.permissions_check"),
+                        controls::Emphasis::Normal,
+                        controls::face(SMALL_BUTTON, 10., 12.),
+                        None,
+                        cx,
+                    )
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, c| {
+                        s.feedback(
+                            format!(
+                                "{} · {}",
+                                permission_text(s.permissions[0]),
+                                permission_text(s.permissions[1])
+                            ),
+                            c,
+                        )
+                    })),
+                )
+                .child(
+                    controls::button(
+                        "settings-permissions-details",
+                        &if settings.permissions_open {
+                            tr("ui.collapse").to_owned()
+                        } else {
+                            t!("settings.permissions_details").to_string()
+                        },
+                        controls::Emphasis::Quiet,
+                        controls::face(SMALL_BUTTON, 10., 12.),
+                        None,
+                        cx,
+                    )
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, c| {
+                        s.permissions_open = !s.permissions_open;
+                        c.notify()
+                    })),
+                ),
         );
-    let buttons = div().flex().gap(px(8.)).children([
+    let buttons = div().flex().gap(ui(8.)).children([
         controls::button(
             "settings-diagnostics",
             &t!("settings.diagnostics", count = DIAGNOSTIC_REPORTS),
@@ -452,7 +515,9 @@ fn permissions(cx: &mut Context<Settings>) -> Div {
             controls::face(CARD_BUTTON, 10., 12.),
             Some(IconName::FileText),
             cx,
-        ),
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(move |_, _, _, c| c.emit(SettingsEvent::Diagnostics))),
         controls::button(
             "settings-data-dir",
             &t!("settings.open_data_dir"),
@@ -460,7 +525,9 @@ fn permissions(cx: &mut Context<Settings>) -> Div {
             controls::face(CARD_BUTTON, 10., 12.),
             Some(IconName::FolderOpen),
             cx,
-        ),
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(move |s, _, _, c| s.feedback(DATA_DIR, c))),
         controls::button(
             "settings-onboarding",
             &t!("settings.restart_onboarding"),
@@ -468,7 +535,9 @@ fn permissions(cx: &mut Context<Settings>) -> Div {
             controls::face(CARD_BUTTON, 10., 12.),
             Some(IconName::Sparkles),
             cx,
-        ),
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(move |_, _, _, c| c.emit(SettingsEvent::Guide))),
     ]);
     let options = div()
         .w_full()
@@ -476,12 +545,125 @@ fn permissions(cx: &mut Context<Settings>) -> Div {
         .flex_col()
         .items_start()
         .child(status)
-        .child(controls::rule(cx).mt(px(5.4)))
-        .child(div().h(px(13.3)))
+        .when(settings.permissions_open, |v| {
+            v.child(
+                div()
+                    .id("permission-rows")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .children([true, false].map(|notifications| {
+                        let (name, state, hint, action) = if notifications {
+                            (
+                                tr("ui.notifications"),
+                                permission_text(settings.permissions[0]),
+                                tr("ui.receive_alerts_when_a_task_needs"),
+                                tr("ui.enable"),
+                            )
+                        } else {
+                            (
+                                tr("ui.file_access"),
+                                permission_text(settings.permissions[1]),
+                                tr("ui.full_disk_access_reduces_prompts_for"),
+                                tr("ui.full_disk_access"),
+                            )
+                        };
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .py(ui(13.))
+                            .gap(ui(9.))
+                            .when(!notifications, |v| v.border_t_1().border_color(colors.rule))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(ui(6.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap(ui(9.))
+                                            .child(controls::line(
+                                                name,
+                                                12.,
+                                                FontWeight::SEMIBOLD,
+                                                colors.text,
+                                            ))
+                                            .child(controls::line(
+                                                state,
+                                                11.,
+                                                FontWeight::NORMAL,
+                                                if settings.permissions[usize::from(!notifications)]
+                                                    == 1
+                                                {
+                                                    colors.ok.text
+                                                } else {
+                                                    colors.muted
+                                                },
+                                            )),
+                                    )
+                                    .child(controls::line(
+                                        hint,
+                                        11.5,
+                                        FontWeight::NORMAL,
+                                        colors.label,
+                                    )),
+                            )
+                            .child(
+                                controls::button(
+                                    if notifications {
+                                        "permission-notify"
+                                    } else {
+                                        "permission-disk"
+                                    },
+                                    action,
+                                    controls::Emphasis::Normal,
+                                    controls::face(28., 9., 12.),
+                                    None,
+                                    cx,
+                                )
+                                .cursor_pointer()
+                                .on_click(cx.listener(
+                                    move |s, _, _, c| {
+                                        let i = usize::from(!notifications);
+                                        if s.permissions[i] == 3 {
+                                            s.feedback(tr("extra.openfail"), c)
+                                        } else {
+                                            s.permissions[i] = 1;
+                                            s.feedback(tr("ui.preview_only_no_system_changes"), c)
+                                        }
+                                    },
+                                )),
+                            )
+                            .child(super::accounts::action(
+                                ("permission-state", usize::from(!notifications)),
+                                &format!("{} ↻", tr("ui.sample")),
+                                false,
+                                cx,
+                                move |s, _, c| {
+                                    let state = &mut s.permissions[usize::from(!notifications)];
+                                    *state = match *state {
+                                        0 | 1 => 2,
+                                        2 => 3,
+                                        _ => 0,
+                                    };
+                                    let message = permission_text(*state);
+                                    s.feedback(message, c)
+                                },
+                            ))
+                    })),
+            )
+        })
+        .child(controls::rule(cx).mt(ui(5.4)))
+        .child(div().h(ui(13.3)))
         .child(buttons)
         .child(
             div()
-                .mt(px(15.5))
+                .mt(ui(15.5))
                 .child(mono(DATA_DIR, 11., colors.faint, cx)),
         );
     controls::section(
@@ -496,4 +678,13 @@ fn permissions(cx: &mut Context<Settings>) -> Div {
         options.into_any_element(),
         cx,
     )
+}
+
+fn permission_text(n: u8) -> &'static str {
+    match n {
+        1 => tr("ui.allowed_in_preview"),
+        2 => tr("extra.denied"),
+        3 => tr("extra.openfail"),
+        _ => tr("ui.not_requested"),
+    }
 }

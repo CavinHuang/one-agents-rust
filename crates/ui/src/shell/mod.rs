@@ -12,16 +12,28 @@ pub mod settings;
 pub mod shortcuts;
 pub mod splitter;
 
+mod continuation;
+mod dashboard;
+mod details;
+mod files;
 mod main_pane;
+mod native;
+mod panels;
+mod windows;
+mod workbench;
+use workbench::{Panel, Workbench};
+mod setup;
 mod sidebar;
+mod terminal_find;
+mod terminal_selection;
 mod title_bar;
 mod widgets;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Styled, Subscription,
-    TestSupportExt as _, Window, WindowVisibility, canvas, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable as _, Hsla,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Styled,
+    Subscription, TestSupportExt as _, Window, WindowVisibility, canvas, div, prelude::*, px,
 };
 use rust_i18n::t;
 
@@ -49,6 +61,7 @@ use shortcuts::{
 /// initialized.
 pub fn init(cx: &mut App) {
     shortcuts::init(cx);
+    native::install_initial_menus(cx);
 }
 
 /// The screen shown in the main pane.
@@ -60,6 +73,7 @@ pub enum Route {
     Dashboard,
     /// A live snapshot of every session.
     MissionControl,
+    Files,
 }
 
 /// Half the width of the divider's hit area, in points.
@@ -68,6 +82,9 @@ const DIVIDER_HALF_HIT: f32 = 3.;
 const DIVIDER_DRAG_THRESHOLD: f32 = 2.;
 
 pub struct AppShell {
+    activation: Option<Subscription>,
+    native_menu: Option<native::MenuState>,
+    ui: Workbench,
     route: Route,
     sidebar: SidebarLayout,
     /// The pointer held on the divider.
@@ -112,8 +129,20 @@ impl AppShell {
     }
 
     /// A shell showing the given data.
-    pub fn with_data(data: Snapshot, cx: &mut Context<Self>) -> Self {
+    pub fn with_data(mut data: Snapshot, cx: &mut Context<Self>) -> Self {
+        for session in data.projects.iter_mut().flat_map(|p| p.sessions.iter_mut()) {
+            session.id = windows::next_id(cx);
+        }
         Self {
+            activation: None,
+            native_menu: None,
+            ui: Workbench {
+                steps: std::array::from_fn(|i| i < data.checklist_done as usize),
+                permissions: [0, 1],
+                installed: native::DEFAULT_TOOLS,
+                synced: native::DEFAULT_TOOLS,
+                ..Default::default()
+            },
             route: Route::Workspace,
             sidebar: SidebarLayout::DEFAULT,
             press: None,
@@ -165,8 +194,7 @@ impl AppShell {
         self.menu.as_ref().map(|(menu, _)| menu)
     }
 
-    /// What was chosen from the last menu. Nothing is done with it yet: each
-    /// entry does its work from its own milestone on.
+    /// The most recent menu selection.
     pub fn last_menu_action(&self) -> Option<MenuAction> {
         self.chosen
     }
@@ -188,7 +216,18 @@ impl AppShell {
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         // The capsule the card hangs under is not on every screen.
         self.close_quota(cx);
+        self.ui.handoff = None;
+        if self.ui.background.is_none() {
+            self.ui.install_task = None;
+        }
+        self.ui.stage = setup::Stage::Choose;
+        self.ui.panel = None;
+        self.ui.field = None;
+        self.ui.message = None;
+        self.session_row.set(None);
+        self.ui.selection.clear();
         self.route = route;
+        self.ui.refocus = true;
         cx.notify();
     }
 
@@ -208,7 +247,8 @@ impl AppShell {
         // One thing is over the shell at a time.
         self.close_menu(cx);
         self.press = None;
-        let card = cx.new(|cx| QuotaCard::new(agent, running_for, quota, cx));
+        let card =
+            cx.new(|cx| QuotaCard::new(agent, running_for, quota, window.window_handle(), cx));
         let asks = cx.subscribe_in(&card, window, |this, _, event, window, cx| {
             this.quota_asked(event, window, cx)
         });
@@ -243,6 +283,7 @@ impl AppShell {
         self.close_settings(window, cx);
         self.close_quota(cx);
         self.close_menu(cx);
+        self.dismiss(window, cx);
         let palette = cx.new(|cx| Palette::new(palette::commands(self), window, cx));
         let asks = cx.subscribe_in(&palette, window, |this, _, event, window, cx| {
             this.palette_asked(event, window, cx)
@@ -254,6 +295,9 @@ impl AppShell {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.take().is_some() {
+            if self.ui.preview.take().is_some() {
+                prefs::apply_theme(self.prefs.theme, cx)
+            }
             // The palette's field had the focus. Give it back to the shell,
             // or its shortcuts would stop working.
             self.focus.focus(window, cx);
@@ -267,6 +311,12 @@ impl AppShell {
             PaletteEvent::Run(id) => {
                 self.close_palette(window, cx);
                 self.run(*id, window, cx);
+            }
+            PaletteEvent::Preview(index) => {
+                if self.ui.preview != *index {
+                    self.ui.preview = *index;
+                    prefs::apply_theme(index.unwrap_or(self.prefs.theme), cx)
+                }
             }
             PaletteEvent::Close => self.close_palette(window, cx),
         }
@@ -292,19 +342,26 @@ impl AppShell {
         let Some(own) = own else {
             return;
         };
+        if own == "Shell" {
+            self.open_menu(window, |cx| Menu::for_shell(project, session, at, cx), cx);
+            return;
+        }
+        let kind = self.data.projects[project].sessions[session]
+            .source
+            .as_ref()
+            .map(|link| link.kind);
         let reviewers = self
             .data
             .agents
             .iter()
-            .zip(placeholder::detections())
-            .filter(|(agent, found)| {
-                agent.name != own && matches!(found, placeholder::Detection::Installed { .. })
-            })
+            .take(placeholder::SHELL)
+            .zip(self.ui.installed)
+            .filter(|(agent, found)| agent.name != own && *found)
             .map(|(agent, _)| agent.clone())
             .collect();
         self.open_menu(
             window,
-            |cx| Menu::for_session(project, session, reviewers, at, cx),
+            |cx| Menu::for_session(project, session, reviewers, at, cx).with_source(kind),
             cx,
         );
     }
@@ -318,7 +375,16 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_menu(window, |cx| Menu::for_project(project, at, cx), cx);
+        let pinned = self.data.projects[project].pinned;
+        self.open_menu(
+            window,
+            |cx| {
+                let mut menu = Menu::for_project(project, at, cx);
+                menu.pinned = pinned;
+                menu
+            },
+            cx,
+        );
     }
 
     fn open_menu(
@@ -331,9 +397,13 @@ impl AppShell {
         self.close_menu(cx);
         self.close_quota(cx);
         self.press = None;
-        let menu = cx.new(make);
-        let asks = cx.subscribe_in(&menu, window, |this, _, event, _, cx| {
-            this.menu_told(event, cx)
+        let menu = cx.new(|cx| {
+            let mut menu = make(cx);
+            menu.owner = Some(window.window_handle());
+            menu
+        });
+        let asks = cx.subscribe_in(&menu, window, |this, _, event, window, cx| {
+            this.menu_told(event, window, cx)
         });
         self.menu = Some((menu, asks));
         cx.notify();
@@ -345,22 +415,15 @@ impl AppShell {
         }
     }
 
-    fn menu_told(&mut self, event: &MenuEvent, cx: &mut Context<Self>) {
+    fn menu_told(&mut self, event: &MenuEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             // An entry runs with the menu out of the way.
             MenuEvent::Run(action) => {
                 self.close_menu(cx);
-                self.menu_action(*action);
+                self.menu_action(*action, window, cx);
             }
             MenuEvent::Close => self.close_menu(cx),
         }
-    }
-
-    /// Do what an entry of a menu says. None of it is built yet: the entries
-    /// are offered as the reference offers them, and each does its work from
-    /// its own milestone on. What was chosen is kept, so that it can be told.
-    fn menu_action(&mut self, action: MenuAction) {
-        self.chosen = Some(action);
     }
 
     /// Bring the settings up, or close them when they are up. They show the
@@ -374,6 +437,7 @@ impl AppShell {
         self.close_palette(window, cx);
         self.close_quota(cx);
         self.close_menu(cx);
+        self.dismiss(window, cx);
         let mut prefs = self.prefs;
         prefs.scene = self.backdrop.preset();
         prefs.still = self.backdrop.eco();
@@ -385,8 +449,44 @@ impl AppShell {
             .take(placeholder::SHELL)
             .cloned()
             .zip(placeholder::detections())
+            .enumerate()
+            .map(|(i, (a, found))| {
+                let live = self
+                    .data
+                    .sessions()
+                    .filter(|s| s.agent.name == a.name)
+                    .count();
+                let found = match found {
+                    placeholder::Detection::Installed {
+                        version,
+                        accounts,
+                        note_key,
+                        ..
+                    } => placeholder::Detection::Installed {
+                        version,
+                        accounts,
+                        note_key,
+                        live,
+                    },
+                    _ if self.ui.installed[i] => placeholder::Detection::Installed {
+                        version: "preview",
+                        accounts: true,
+                        note_key: None,
+                        live,
+                    },
+                    v => v,
+                };
+                (a, found)
+            })
             .collect();
         let settings = cx.new(|cx| Settings::new(prefs, found, window, cx));
+        settings.update(cx, |settings, cx| {
+            settings.profiles = self.ui.accounts.clone();
+            settings.synced = self.ui.synced;
+            settings.permissions = self.ui.permissions;
+            settings.profile_backup = self.ui.profile_backup.clone();
+            settings.restore_fields(&self.ui.proxy_fields, window, cx)
+        });
         let tells = cx.subscribe_in(&settings, window, |this, _, event, window, cx| {
             this.settings_told(event, window, cx)
         });
@@ -396,7 +496,14 @@ impl AppShell {
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.take().is_some() {
+        self.ui.return_to_update = false;
+        self.ui.retry_after_settings = None;
+        if let Some((settings, _)) = self.settings.take() {
+            self.ui.proxy_fields = settings.read(cx).fields(cx);
+            self.ui.accounts = settings.read(cx).profiles.clone();
+            self.ui.permissions = settings.read(cx).permissions;
+            self.ui.profile_backup = settings.read(cx).profile_backup.clone();
+            prefs::apply_theme(self.prefs.theme, cx);
             // The settings had the focus. Give it back to the shell, or its
             // shortcuts would stop working.
             self.focus.focus(window, cx);
@@ -412,7 +519,40 @@ impl AppShell {
     ) {
         match event {
             SettingsEvent::Changed(prefs) => self.apply(*prefs, cx),
-            SettingsEvent::Close => self.close_settings(window, cx),
+            SettingsEvent::Close => {
+                let update = self.ui.return_to_update;
+                let retry = self.ui.retry_after_settings.take();
+                self.close_settings(window, cx);
+                if update {
+                    self.show(Panel::Update, window, cx);
+                } else if let Some((tool, path)) = retry {
+                    self.show(Panel::Guide, window, cx);
+                    self.guide_path(path, window, cx);
+                    self.focus.focus(window, cx);
+                    self.ui.stage = setup::Stage::Failed(tool);
+                }
+            }
+            SettingsEvent::Guide
+            | SettingsEvent::Diagnostics
+            | SettingsEvent::Connection(..)
+            | SettingsEvent::About => {
+                let p = match event {
+                    SettingsEvent::Connection(i, _) => Panel::Connection(*i),
+
+                    SettingsEvent::Guide => {
+                        self.ui.hidden = false;
+                        Panel::Guide
+                    }
+                    SettingsEvent::Diagnostics => Panel::Diagnostics,
+
+                    _ => Panel::Update,
+                };
+                self.close_settings(window, cx);
+                self.show(p, window, cx);
+                if let SettingsEvent::Connection(_, tab) = event {
+                    self.ui.option = *tab;
+                }
+            }
         }
     }
 
@@ -426,6 +566,10 @@ impl AppShell {
         if self.backdrop.eco() != prefs.still {
             self.backdrop.set_eco(prefs.still);
         }
+
+        if self.prefs.theme != prefs.theme {
+            prefs::apply_theme(prefs.theme, cx);
+        }
         self.prefs = prefs;
         if prefs.locale != Locale::current() {
             crate::set_locale(prefs.locale.code());
@@ -438,10 +582,172 @@ impl AppShell {
         cx.notify();
     }
 
+    fn sync_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = Locale::current();
+        if self.ui.rendered_locale != Some(locale) {
+            self.prefs.locale = locale;
+            self.ui.rendered_locale = Some(locale);
+            self.ui.refresh_placeholders(window, cx);
+            if let Some(settings) = self.settings() {
+                settings.update(cx, |s, c| s.refresh_language(locale, window, c));
+            }
+        }
+    }
+
+    fn open_account(&mut self, tool: usize, w: &mut Window, c: &mut Context<Self>) {
+        if self.settings.is_none() {
+            self.toggle_settings(w, c);
+        }
+        if let Some(settings) = self.settings() {
+            settings.update(c, |s, c| s.open_account(tool, None, w, c))
+        }
+    }
     /// Do what a command of the palette says.
     fn run(&mut self, id: CommandId, window: &mut Window, cx: &mut Context<Self>) {
         match id {
+            CommandId::Shortcuts => self.show(Panel::Shortcuts, window, cx),
+            CommandId::Repair(i) | CommandId::Config(i) => {
+                self.show(Panel::Connection(i), window, cx);
+                self.ui.option = usize::from(matches!(id, CommandId::Config(_)))
+            }
+            CommandId::Project => self.show(Panel::Project, window, cx),
+            CommandId::Files => self.files(self.data.focused.0, cx),
+            CommandId::Recent => self.show(Panel::Recent, window, cx),
+            CommandId::History => {
+                if matches!(self.ui.panel, Some(Panel::Prompts | Panel::HistoryList)) {
+                    self.dismiss(window, cx)
+                } else if self.data.focused_session().is_some() {
+                    self.close_palette(window, cx);
+                    self.show(Panel::Prompts, window, cx)
+                } else if !self.ui.closed.is_empty() || self.data.sessions().next().is_some() {
+                    self.close_palette(window, cx);
+                    self.show(Panel::HistoryList, window, cx)
+                }
+            }
+            CommandId::Scale(scale) => {
+                self.prefs.scale = scale;
+                cx.notify()
+            }
+            CommandId::CheckUpdate => {
+                self.show(Panel::Update, window, cx);
+                self.check_version(true, cx)
+            }
+            CommandId::DataDir => self.notice(placeholder::DATA_DIR, cx),
+            CommandId::Install(i) => {
+                self.show(Panel::Guide, window, cx);
+                if self.ui.installed[i] {
+                    self.ui.agent = i
+                } else {
+                    self.request_install(i)
+                }
+            }
+            CommandId::AddAccount => self.open_account(1, window, cx),
+            CommandId::Rescan => {
+                self.run(CommandId::Agents, window, cx);
+                if let Some(settings) = self.settings() {
+                    settings.update(cx, |s, c| {
+                        s.feedback(workbench::tr("ui.sample_detection_refreshed"), c)
+                    })
+                }
+            }
+            CommandId::Previous => {
+                if let Some(at) = self.ui.previous {
+                    self.select(at, cx)
+                }
+            }
+            CommandId::Find if self.route == Route::Files && self.ui.files.editing => {
+                files::find(self, window, cx)
+            }
+            CommandId::Find => self.open_find(window, cx),
+            CommandId::Fork => self.fork_session(window, cx),
+            CommandId::Review => self.show(Panel::Review, window, cx),
+            CommandId::Handoff => self.show(Panel::Handoff, window, cx),
+            CommandId::Restore => self.restore(cx),
+            CommandId::Zoom(step) => {
+                let (p, i) = self.data.focused;
+                if let Some(session) = self
+                    .data
+                    .projects
+                    .get_mut(p)
+                    .and_then(|p| p.sessions.get_mut(i))
+                {
+                    session.font_size = (step != 0).then(|| {
+                        session
+                            .font_size
+                            .unwrap_or(self.prefs.font_size)
+                            .saturating_add_signed(step)
+                            .clamp(10, 28)
+                    });
+                }
+                cx.notify()
+            }
+            CommandId::Language(locale) => {
+                self.prefs.locale = locale;
+                crate::set_locale(locale.code());
+                self.sync_language(window, cx);
+                window.refresh();
+                cx.refresh_windows()
+            }
+            CommandId::Theme(index) => {
+                self.prefs.theme = index;
+                prefs::apply_theme(index, cx);
+                cx.notify();
+            }
+            CommandId::Guide => {
+                self.ui.hidden = false;
+                self.show(Panel::Guide, window, cx)
+            }
+            CommandId::Diagnostics => self.show(Panel::Diagnostics, window, cx),
+            CommandId::About => self.show(Panel::Update, window, cx),
+            CommandId::Agents => {
+                self.toggle_settings(window, cx);
+                if let Some(settings) = self.settings() {
+                    settings.update(cx, |s, c| s.show(settings::Tab::Agents, c))
+                }
+            }
+            CommandId::NewWindow => {
+                use gpui_kit::TaskExt as _;
+                let mut data = self.data.clone();
+                for project in &mut data.projects {
+                    project.sessions.clear();
+                }
+                data.focused = (0, 0);
+                let prefs = self.prefs;
+                let scene = self.backdrop.preset();
+                let still = self.backdrop.eco();
+                let accounts = self.ui.accounts.clone();
+                let installed = self.ui.installed;
+                let synced = self.ui.synced;
+                let backups = self.ui.backups;
+                let steps = self.ui.steps;
+                let hidden = self.ui.hidden;
+                gpui_kit::open_window(crate::run::main_window_options(cx), cx, move |_, cx| {
+                    cx.new(|cx| {
+                        let mut shell = Self::with_data(data, cx);
+                        shell.prefs = prefs;
+                        shell.ui.accounts = accounts;
+                        shell.ui.installed = installed;
+                        shell.ui.synced = synced;
+                        shell.ui.backups = backups;
+                        shell.ui.steps = steps;
+                        shell.ui.hidden = hidden;
+                        shell.backdrop.set_preset(scene);
+                        shell.backdrop.set_eco(still);
+                        shell
+                    })
+                })
+                .detach_and_log_err(cx);
+            }
             CommandId::Agent(index) => {
+                if self.ui.installed.get(index) == Some(&false) {
+                    self.run(CommandId::Install(index), window, cx);
+                    return;
+                }
+                if self.data.projects.is_empty() {
+                    self.show(Panel::Project, window, cx);
+                    self.ui.agent = index;
+                    return;
+                }
                 if let Some(agent) = self.data.agents.get(index).cloned() {
                     self.start_session(&agent, cx);
                 }
@@ -469,15 +775,36 @@ impl AppShell {
             return;
         };
         let project = self.data.focused.0.min(project);
+        self.start_in(project, agent, cx);
+    }
+
+    fn start_in(&mut self, project: usize, agent: &Agent, cx: &mut Context<Self>) {
         let sessions = &mut self.data.projects[project].sessions;
         sessions.push(Session {
             title: None,
+            automatic_title: None,
+            id: windows::next_id(cx),
+            source: None,
+            account: None,
+            font_size: None,
+            mode: 0,
+            hide_tip: false,
+            show_starters: false,
+            activity: Default::default(),
+            prompts: vec![],
+            draft: String::new(),
+            attachments: Default::default(),
             agent: agent.clone(),
             status: SessionStatus::Ready,
             updated_hours_ago: 0,
             running_for: "0h".into(),
         });
-        self.data.focused = (project, sessions.len() - 1);
+
+        let index = sessions.len() - 1;
+        if self.data.sessions().count() > 1 {
+            self.step(2)
+        }
+        self.select((project, index), cx);
         // The card shows the session that had the focus.
         self.close_quota(cx);
         cx.notify();
@@ -492,7 +819,7 @@ impl AppShell {
     /// shown where it was hidden.
     fn next_waiting(&mut self, cx: &mut Context<Self>) {
         if let Some(focused) = dock::next_waiting(&self.data) {
-            self.data.focused = focused;
+            self.select(focused, cx);
             // The card shows the session that had the focus.
             self.close_quota(cx);
             if self.sidebar.mode == SidebarMode::Hidden {
@@ -571,11 +898,30 @@ impl AppShell {
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         perf::log_first_frame();
+        if self.activation.is_none() {
+            windows::register(window, cx);
+            window.set_window_title("OneRust");
+            self.activation = Some(cx.observe_window_activation(window, |s, w, c| {
+                if !w.is_window_active() {
+                    s.ui.selection.stop();
+                }
+                s.sync_menus(w, c);
+                c.notify();
+            }));
+        }
+        self.sync_language(window, cx);
+        window.set_rem_size(px(13. * self.prefs.scale.factor()));
+        self.sync_menus(window, cx);
         // The shortcuts reach the shell while it, or anything in it, has the
         // focus. A window that has just opened has none, so the shell takes it,
         // unless the settings are up: they stand outside the shell's shortcuts
         // and take the keys themselves.
-        if window.focused(cx).is_none() {
+        // A removed input can hold focus until after the next frame. Restore the
+        // shell before dispatching the next shortcut, unless a new form owns it.
+        let refocus = std::mem::take(&mut self.ui.refocus)
+            && self.ui.panel.is_none()
+            && self.palette.is_none();
+        if refocus || window.focused(cx).is_none() {
             match self.settings.as_ref() {
                 Some((settings, _)) => settings.read(cx).focus().clone().focus(window, cx),
                 None => self.focus.focus(window, cx),
@@ -591,8 +937,19 @@ impl Render for AppShell {
             }
         }
 
-        let theme = cx.theme();
         let sidebar_width = self.sidebar_width(window);
+        let main = main_pane::render(self, window, cx);
+        if self.route == Route::Workspace
+            && self.ui.panel.is_none()
+            && self.settings.is_none()
+            && self.palette.is_none()
+            && self.menu.is_none()
+            && self.ui.find.is_none()
+            && self.focus.is_focused(window)
+            && let Some(field) = &self.ui.terminal
+        {
+            field.input.read(cx).focus_handle(cx).focus(window, cx);
+        }
         let tracker = self.press.is_some().then(|| drag_tracker(cx));
         let hint = self.press.filter(|press| press.dragging).and_then(|press| {
             self.sidebar
@@ -603,7 +960,7 @@ impl Render for AppShell {
             SidebarMode::Hidden => None,
             _ => Some(sidebar::render(self, sidebar_width, cx)),
         };
-        let main = main_pane::render(self, cx);
+        let theme = cx.theme();
         let divider = (mode == SidebarMode::Full).then(|| divider(sidebar_width, cx));
         // The mark goes after the main pane: it reaches past the sidebar, which
         // the pane would otherwise paint over.
@@ -633,6 +990,112 @@ impl Render for AppShell {
             .id("shell")
             .test_support()
             .key_context(shortcuts::CONTEXT)
+            .on_action(
+                cx.listener(|s, _: &shortcuts::History, w, c| s.run(CommandId::History, w, c)),
+            )
+            .on_action(cx.listener(|s, _: &shortcuts::CycleMode, _, c| {
+                if s.route == Route::Workspace
+                    && s.ui.panel.is_none()
+                    && s.palette.is_none()
+                    && s.data.focused_session().is_some()
+                {
+                    let (pi, si) = s.data.focused;
+                    let session = &mut s.data.projects[pi].sessions[si];
+                    session.mode = (session.mode + 1) % workbench::MODES.len();
+                    s.ui.selection.clear();
+                    if let Some(find) = &mut s.ui.find {
+                        find.invalidate()
+                    }
+                    c.notify()
+                } else {
+                    c.propagate()
+                }
+            }))
+            .on_action(cx.listener(|s, _: &shortcuts::SaveEdit, w, c| {
+                if s.route == Route::Files && s.ui.panel.is_none() {
+                    files::save(s, w, c)
+                }
+            }))
+            .on_action(
+                cx.listener(|s, _: &shortcuts::ZoomIn, w, c| s.run(CommandId::Zoom(1), w, c)),
+            )
+            .on_action(
+                cx.listener(|s, _: &shortcuts::ZoomOut, w, c| s.run(CommandId::Zoom(-1), w, c)),
+            )
+            .on_action(
+                cx.listener(|s, _: &shortcuts::ZoomReset, w, c| s.run(CommandId::Zoom(0), w, c)),
+            )
+            .on_action(cx.listener(|this, _: &shortcuts::Files, w, c| {
+                if this.route == Route::Files {
+                    files::leave(this, true, w, c)
+                } else {
+                    this.files(this.data.focused.0, c)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &shortcuts::NewWindow, w, c| {
+                this.run(CommandId::NewWindow, w, c)
+            }))
+            .on_action(cx.listener(|this, _: &shortcuts::Restore, _, c| this.restore(c)))
+            .on_action(
+                cx.listener(|this, _: &shortcuts::Find, w, c| this.run(CommandId::Find, w, c)),
+            )
+            .on_action(cx.listener(|this, _: &shortcuts::Previous, _, c| {
+                if let Some(at) = this.ui.previous {
+                    this.select(at, c)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &shortcuts::Next, _, c| this.cycle(1, c)))
+            .on_action(cx.listener(|this, _: &shortcuts::Back, _, c| this.cycle(-1, c)))
+            .on_action(cx.listener(|this, _: &shortcuts::Close, w, c| {
+                if this.ui.panel.is_some() {
+                    this.cancel_panel(w, c)
+                } else if this.route == Route::Files {
+                    files::leave(this, true, w, c)
+                } else if this.route != Route::Workspace {
+                    this.navigate(Route::Workspace, c)
+                } else if this.palette.is_none() {
+                    this.close_session(this.data.focused, c)
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, w, c| {
+                if this.palette.is_some()
+                    || this.settings.is_some()
+                    || this.menu.is_some()
+                    || this.quota.is_some()
+                {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                if key == "escape" {
+                    if this.ui.panel.is_some() || this.ui.message.is_some() {
+                        this.cancel_panel(w, c)
+                    } else if this.route == Route::Workspace && this.ui.find.is_some() {
+                        this.close_find(w, c);
+                    } else if this.route == Route::Workspace && this.ui.handoff.is_some() {
+                        this.cancel_handoff(c);
+                    } else if this.route == Route::Files && this.ui.files.search.is_some() {
+                        files::find(this, w, c)
+                    } else if this.route == Route::Files {
+                        files::leave(this, true, w, c)
+                    } else if this.route == Route::Workspace
+                        && this.data.focused_session().is_some()
+                    {
+                        let (pi, si) = this.data.focused;
+                        this.ui.selection.clear();
+                        this.data.projects[pi].sessions[si].hide_tip = true;
+                        c.notify()
+                    } else {
+                        this.navigate(Route::Workspace, c);
+                        this.focus.focus(w, c)
+                    }
+                } else if this.ui.panel.is_none()
+                    && this.route == Route::Dashboard
+                    && !this.ui.dashboard.searching(w, c)
+                    && !event.keystroke.modifiers.modified()
+                {
+                    this.dashboard_key(key, c)
+                }
+            }))
             .track_focus(&focus)
             .on_action(
                 cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)),
@@ -661,7 +1124,7 @@ impl Render for AppShell {
             .bg(theme.background)
             .text_color(theme.foreground)
             .font_family(theme.font_family.clone())
-            .text_size(theme.font_size)
+            .text_size(theme.font_size * self.prefs.scale.factor())
             .child(title_bar::render(self, cx))
             .child(
                 div()
@@ -683,7 +1146,8 @@ impl Render for AppShell {
             // The strips hug the window's right edge over everything, the
             // scene included, and the palette goes over the strips.
             .children(backdrop)
-            .children(edge_strips::render(self))
+            .children(edge_strips::render(self, cx))
+            .children(panels::render(self, window, cx))
             .children(self.palette.as_ref().map(|(palette, _)| palette.clone()));
         self.backdrop.schedule(now, watched, window, cx);
 
@@ -691,6 +1155,7 @@ impl Render for AppShell {
         // so that nothing behind them runs on a keystroke.
         div()
             .id("window")
+            .on_action(cx.listener(Self::invoke))
             .size_full()
             .relative()
             .child(shell)

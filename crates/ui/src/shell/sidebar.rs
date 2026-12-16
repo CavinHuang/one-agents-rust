@@ -1,5 +1,6 @@
 //! The sidebar: the identity block, the navigation, the project list and the
 //! status dock. It has a full and a compact-rail form.
+use crate::shell::widgets::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
@@ -13,7 +14,7 @@ use std::{cell::Cell, rc::Rc};
 use super::dock;
 use super::widgets::{
     agent_initial, agent_tile, icon, key_cap, label, lamp, lamp_color, mono, mono_weight,
-    needs_user, plus, status_text, target_button,
+    needs_user, plus, target_button,
 };
 use super::{AppShell, Density, Route, SidebarMode, splitter};
 use crate::{
@@ -150,6 +151,16 @@ fn full(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> impl IntoElemen
     let density = Density::at(width);
     div()
         .id("sidebar")
+        .drag_over::<gpui_kit::ExternalPaths>(|v, _, _, _| {
+            v.bg(gpui_kit::rgba(0x9a88ee28))
+                .border_2()
+                .border_color(gpui_kit::rgb(0xc6abff))
+        })
+        .on_drop(cx.listener(|s, paths: &gpui_kit::ExternalPaths, w, c| {
+            if let Some(p) = paths.paths().first() {
+                s.drop_path(p.display().to_string(), true, w, c);
+            }
+        }))
         .test_support()
         .flex_shrink_0()
         .w(px(width))
@@ -164,7 +175,9 @@ fn full(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> impl IntoElemen
         .child(navigation(shell, density, cx))
         .child(section_header(shell, density, cx))
         .child(project_list(shell, cx))
-        .child(checklist_capsule(shell, cx))
+        .when(!shell.ui.hidden, |el| {
+            el.child(checklist_capsule(shell, cx))
+        })
         .child(dock::render(shell, width, cx))
 }
 
@@ -194,19 +207,19 @@ fn identity(width: f32, lit: Option<Hsla>, cx: &App) -> impl IntoElement {
                 .flex()
                 .flex_col()
                 .items_center()
-                .pt(px(8.))
+                .pt(ui(8.))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(12.))
+                        .gap(ui(12.))
                         .child(brand_mark(21., cx).id("identity-mark").test_support())
                         .child(
                             div()
                                 .id("identity-name")
                                 .test_support()
-                                .text_size(px(32.))
-                                .line_height(px(32.))
+                                .text_size(ui(32.))
+                                .line_height(ui(32.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(colors.identity_name)
                                 .child("OneRust"),
@@ -218,7 +231,7 @@ fn identity(width: f32, lit: Option<Hsla>, cx: &App) -> impl IntoElement {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .gap(px(8.))
+                        .gap(ui(8.))
                         .mt(px(-1.5))
                         .child(slogan_dash(colors.identity_dash, false))
                         .child(label(
@@ -294,8 +307,8 @@ pub(super) fn brand_mark(size: f32, cx: &App) -> gpui_kit::Div {
             gpui_kit::linear_color_stop(theme.primary, 0.),
             gpui_kit::linear_color_stop(colors.project_tint, 1.),
         ))
-        .text_size(px(size * 0.57))
-        .line_height(px(size))
+        .text_size(ui(size * 0.57))
+        .line_height(ui(size))
         .font_weight(FontWeight::BOLD)
         .text_color(theme.primary_foreground)
         .child("R")
@@ -467,9 +480,13 @@ fn disc(center: Point<Pixels>, radius: f32) -> Path {
 }
 
 fn navigation(shell: &AppShell, density: Density, cx: &Context<AppShell>) -> impl IntoElement {
-    let hint = density
-        .show_hint
-        .then(|| t!("nav.mission_control_hint").to_string());
+    let hint = density.show_hint.then(|| {
+        t!(
+            "nav.mission_control_hint",
+            count = shell.data.sessions().count()
+        )
+        .to_string()
+    });
     div()
         .id("navigation")
         .test_support()
@@ -478,9 +495,9 @@ fn navigation(shell: &AppShell, density: Density, cx: &Context<AppShell>) -> imp
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(6.))
-        .pl(px(12.))
-        .pr(px(12.))
+        .gap(ui(6.))
+        .pl(ui(12.))
+        .pr(ui(12.))
         .child(nav_button(
             "nav-dashboard",
             IconName::Grid2x2,
@@ -525,8 +542,8 @@ fn nav_button(
         .min_w_0()
         .flex()
         .items_center()
-        .px(px(10.))
-        .rounded(px(8.))
+        .px(ui(if has_hint { 8. } else { 4. }))
+        .rounded(ui(8.))
         .border_1()
         .border_color(if selected {
             theme.primary.opacity(0.6)
@@ -549,13 +566,13 @@ fn nav_button(
                 theme.muted_foreground
             },
         ))
-        .child(div().w(px(6.)))
+        .child(div().w(px(4.)))
         .child(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.))
-                .line_height(px(16.))
+                .text_size(ui(12.))
+                .line_height(ui(16.))
                 .text_color(if selected {
                     theme.foreground
                 } else {
@@ -593,14 +610,14 @@ fn section_header(shell: &AppShell, density: Density, cx: &Context<AppShell>) ->
     div()
         .id("section-header")
         .test_support()
-        .mt(px(12.))
+        .mt(ui(12.))
         .h(px(24.))
         .w_full()
         .flex_shrink_0()
         .flex()
         .items_center()
-        .pl(px(15.))
-        .pr(px(8.))
+        .pl(ui(15.))
+        .pr(ui(8.))
         .child(label(
             &t!("sidebar.current_projects"),
             11.,
@@ -633,15 +650,17 @@ fn new_session_button(density: Density, cx: &Context<AppShell>) -> impl IntoElem
     let colors = shell_colors(cx);
     div()
         .id("new-session")
+        .hover(|v| v.bg(colors.new_session_border))
+        .on_click(cx.listener(|this, _, w, c| this.show(super::Panel::Project, w, c)))
         .test_support()
         .flex_shrink_0()
         .h(px(21.))
         .flex()
         .items_center()
-        .gap(px(4.5))
-        .pl(px(6.5))
+        .gap(ui(4.5))
+        .pl(ui(6.5))
         .pr(px(if density.show_new_label { 4.5 } else { 6.5 }))
-        .rounded(px(5.))
+        .rounded(ui(5.))
         .border_1()
         .border_color(colors.new_session_border)
         .bg(colors.new_session_fill)
@@ -664,7 +683,7 @@ fn project_list(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
         .flex_1()
         .min_h_0()
         .w_full()
-        .overflow_hidden()
+        .overflow_y_scroll()
         .flex()
         .flex_col()
         .children(
@@ -683,9 +702,10 @@ fn project_list(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                         .test_support()
                         .flex()
                         .flex_col()
-                        .mt(px(2.))
+                        .mt(ui(if index == 0 { 2. } else { 10. }))
+                        .flex_shrink_0()
                         .mx(px(8.))
-                        .rounded(px(10.))
+                        .rounded(ui(10.))
                         .border_1()
                         .border_color(if selected {
                             colors.project_selected_border
@@ -694,27 +714,38 @@ fn project_list(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                         })
                         .when(selected, |group| group.bg(colors.project_group))
                         .overflow_hidden()
-                        .child(project_card(project, index, selected, cx))
+                        .child(project_card(
+                            project,
+                            index,
+                            selected,
+                            shell.route == Route::Files,
+                            cx,
+                        ))
                         .children(
                             project
                                 .sessions
                                 .iter()
                                 .enumerate()
+                                .filter(|_| !project.collapsed)
                                 .map(|(position, session)| {
                                     session_card(
                                         session,
+                                        &project.path,
                                         index,
                                         position,
-                                        selected && position == focused_session,
+                                        selected
+                                            && position == focused_session
+                                            && shell.route == Route::Workspace,
                                         &row,
                                         cx,
                                     )
                                 }),
                         )
                         // The room between the last session and the card's edge.
-                        .when(!project.sessions.is_empty(), |group| {
-                            group.child(div().h(px(5.)).flex_shrink_0())
-                        })
+                        .when(
+                            !project.collapsed && !project.sessions.is_empty(),
+                            |group| group.child(div().h(px(5.)).flex_shrink_0()),
+                        )
                 }),
         )
 }
@@ -725,6 +756,7 @@ fn project_card(
     project: &Project,
     position: usize,
     selected: bool,
+    files: bool,
     cx: &Context<AppShell>,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -748,12 +780,21 @@ fn project_card(
         )
         .child(
             div()
+                .id("project-header")
+                .hover(|v| v.bg(colors.project_selected_top))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, c| {
+                    let p = &mut this.data.projects[position];
+                    p.collapsed = !p.collapsed;
+                    this.session_row.set(None);
+                    c.notify()
+                }))
                 .relative()
-                .h(px(35.))
+                .h(ui(35.))
                 .flex()
                 .items_center()
-                .pl(px(10.))
-                .pr(px(8.))
+                .pl(ui(10.))
+                .pr(ui(8.))
                 .when(selected, |header| {
                     header.bg(gpui_kit::linear_gradient(
                         180.,
@@ -773,7 +814,15 @@ fn project_card(
                             .bg(project.tint),
                     )
                 })
-                .child(icon(IconName::ChevronDown, 12., muted))
+                .child(icon(
+                    if project.collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    },
+                    12.,
+                    muted,
+                ))
                 .child(div().w(px(8.)))
                 .child(icon(IconName::Folder, 12., project.tint))
                 .child(div().w(px(4.)))
@@ -793,9 +842,40 @@ fn project_card(
                     .min_w_0()
                     .truncate(),
                 )
-                .child(target_button(cx))
+                .child(
+                    target_button(cx)
+                        .id("wheel-launch")
+                        .hover(|v| v.bg(colors.target_border))
+                        .test_support()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, c| {
+                            c.stop_propagation();
+                            let pos = e.position();
+                            this.ui.anchor = (pos.x.as_f32(), pos.y.as_f32());
+                            this.show(super::Panel::Wheel(position), w, c)
+                        })),
+                )
                 .child(div().w(px(12.)))
-                .child(icon(IconName::ExternalLink, 10., colors.unfold_icon)),
+                .child(
+                    div()
+                        .id("pin")
+                        .test_support()
+                        .hover(|v| v.bg(colors.target_fill))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, c| {
+                            c.stop_propagation();
+                            this.pin(position, c)
+                        }))
+                        .child(icon(
+                            IconName::Pin,
+                            10.,
+                            if project.pinned {
+                                theme.accent
+                            } else {
+                                colors.unfold_icon
+                            },
+                        )),
+                ),
         )
         .child(
             div()
@@ -804,7 +884,9 @@ fn project_card(
                 .flex_shrink_0()
                 .bg(colors.card_divider),
         )
-        .child(files_row(selected, cx))
+        .when(!project.collapsed, |el| {
+            el.child(files_row(selected, position, files, cx))
+        })
         // The line under the files row. The card's own fill shows in the
         // one-point gap between it and the first session.
         .when(selected, |card| {
@@ -818,15 +900,25 @@ fn project_card(
         })
 }
 
-fn files_row(selected: bool, cx: &App) -> impl IntoElement {
+fn files_row(
+    selected: bool,
+    position: usize,
+    files: bool,
+    cx: &Context<AppShell>,
+) -> impl IntoElement {
     let theme = cx.theme();
     let colors = shell_colors(cx);
     div()
-        .h(px(31.))
+        .id("project-files")
+        .hover(|v| v.bg(colors.session_selected_top))
+        .test_support()
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, c| this.files(position, c)))
+        .h(ui(31.))
         .flex()
         .items_center()
-        .pl(px(10.))
-        .pr(px(10.))
+        .pl(ui(10.))
+        .pr(ui(10.))
         .when(selected, |row| {
             row.bg(gpui_kit::linear_gradient(
                 105.,
@@ -834,6 +926,7 @@ fn files_row(selected: bool, cx: &App) -> impl IntoElement {
                 gpui_kit::linear_color_stop(colors.project_files_bottom, 1.),
             ))
         })
+        .when(selected && files, |el| el.bg(colors.session_selected_top))
         .child(icon(IconName::PanelLeft, 12., colors.project_tint))
         .child(div().w(px(5.)))
         .child(mono(&t!("sidebar.files"), 12., theme.foreground, cx))
@@ -845,6 +938,7 @@ fn files_row(selected: bool, cx: &App) -> impl IntoElement {
 /// reports where its row is, so the shell can mark it on the divider.
 fn session_card(
     session: &Session,
+    project_path: &str,
     project: usize,
     position: usize,
     focused: bool,
@@ -854,10 +948,20 @@ fn session_card(
     let theme = cx.theme();
     let colors = shell_colors(cx);
     let line = colors.project_tint.opacity(0.8);
-    let title = session
-        .title
-        .clone()
-        .unwrap_or_else(|| t!("session.untitled").to_string());
+    let shell_session = session.agent.name == "Shell";
+    let title = if let Some(link) = &session.source
+        && session.title == session.automatic_title
+    {
+        link.title.clone()
+    } else {
+        session.title.clone().unwrap_or_else(|| {
+            if shell_session {
+                project_path.to_owned()
+            } else {
+                t!("session.untitled").to_string()
+            }
+        })
+    };
     // A session that needs the user names its state in the color of that
     // state, and its tile is framed in it too.
     let state = lamp_color(session.status, cx);
@@ -869,6 +973,11 @@ fn session_card(
         ))
         .test_support()
         .relative()
+        .cursor_pointer()
+        .when(!focused, |v| {
+            v.hover(|v| v.bg(colors.session_selected_top.opacity(0.54)))
+        })
+        .on_click(cx.listener(move |this, _, _, c| this.select((project, position), c)))
         // A press of the right button opens what can be done with the session
         // where the pointer pressed.
         .on_mouse_down(
@@ -877,18 +986,24 @@ fn session_card(
                 this.open_session_menu(project, position, event.position, window, cx)
             }),
         )
-        .mt(px(1.))
+        .mt(ui(1.))
         .mx(px(5.))
-        .h(px(60.))
+        .h(ui(60.))
         .flex_shrink_0()
-        .rounded(px(8.))
+        .rounded(ui(8.))
         .border_1()
-        .border_color(colors.session_selected_border)
-        .bg(gpui_kit::linear_gradient(
-            180.,
-            gpui_kit::linear_color_stop(colors.session_selected_top, 0.),
-            gpui_kit::linear_color_stop(colors.session_selected_bottom, 1.),
-        ))
+        .border_color(
+            colors
+                .session_selected_border
+                .opacity(if focused { 1. } else { 0. }),
+        )
+        .when(focused, |el| {
+            el.bg(gpui_kit::linear_gradient(
+                180.,
+                gpui_kit::linear_color_stop(colors.session_selected_top, 0.),
+                gpui_kit::linear_color_stop(colors.session_selected_bottom, 1.),
+            ))
+        })
         .child(
             div()
                 .absolute()
@@ -912,8 +1027,8 @@ fn session_card(
                 .h_full()
                 .flex()
                 .items_center()
-                .pl(px(30.))
-                .pr(px(9.))
+                .pl(ui(30.))
+                .pr(ui(9.))
                 .child(agent_tile(
                     &session.agent,
                     26.,
@@ -949,10 +1064,12 @@ fn session_card(
                                 )
                                 .child(
                                     mono(
-                                        &t!(
-                                            "session.updated_hours_ago",
-                                            hours = session.updated_hours_ago
-                                        ),
+                                        &match session.updated_hours_ago {
+                                            0 => super::workbench::tr("ui.now").into(),
+                                            h if h >= 24 => format!("{}d", h / 24),
+                                            hours => t!("session.updated_hours_ago", hours = hours)
+                                                .to_string(),
+                                        },
                                         11.,
                                         theme.muted_foreground,
                                         cx,
@@ -967,14 +1084,18 @@ fn session_card(
                         )
                         .child(
                             div()
-                                .mt(px(5.))
+                                .mt(ui(5.))
                                 .flex()
                                 .items_center()
-                                .pl(px(7.))
-                                .gap(px(7.))
-                                .child(lamp(session.status, 6., cx))
+                                .pl(ui(7.))
+                                .gap(ui(7.))
+                                .when(!shell_session, |v| v.child(lamp(session.status, 6., cx)))
                                 .child(mono(
-                                    &status_text(session.status),
+                                    &if shell_session {
+                                        "zsh".to_string()
+                                    } else {
+                                        super::details::phase(session)
+                                    },
                                     11.,
                                     if attention {
                                         state
@@ -982,7 +1103,22 @@ fn session_card(
                                         colors.secondary_text
                                     },
                                     cx,
-                                )),
+                                ))
+                                .when_some(session.source.as_ref(), |v, link| {
+                                    v.child(
+                                        label(
+                                            super::continuation::label(link.kind),
+                                            10.,
+                                            FontWeight::MEDIUM,
+                                            colors.secondary_text,
+                                        )
+                                        .px(ui(4.))
+                                        .rounded(ui(3.))
+                                        .bg(session.agent.tint.opacity(0.14))
+                                        .min_w_0()
+                                        .truncate(),
+                                    )
+                                }),
                         ),
                 ),
         )
@@ -1014,16 +1150,17 @@ fn checklist_capsule(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoEleme
     let total = shell.data().checklist_total;
     div()
         .id("checklist-capsule")
+        .on_click(cx.listener(|this, _, w, c| this.show(super::Panel::Checklist, w, c)))
         .test_support()
         .mx(px(8.))
-        .mb(px(5.))
-        .h(px(26.))
+        .mb(ui(5.))
+        .h(ui(26.))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .pl(px(11.))
-        .pr(px(10.))
-        .rounded(px(4.))
+        .pl(ui(11.))
+        .pr(ui(10.))
+        .rounded(ui(4.))
         .border_1()
         .border_color(colors.capsule_border)
         .bg(colors.capsule)
@@ -1050,21 +1187,28 @@ fn checklist_capsule(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoEleme
             div()
                 .flex()
                 .items_center()
-                .gap(px(3.))
+                .gap(ui(3.))
                 .children((0..total).map(|step| {
-                    div()
-                        .w(px(6.5))
-                        .h(px(3.))
-                        .rounded_full()
-                        .bg(if step < done {
+                    div().w(px(6.5)).h(px(3.)).rounded_full().bg(
+                        if shell.ui.steps.get(step as usize).copied().unwrap_or(false) {
                             theme.accent
                         } else {
                             theme.muted_foreground.opacity(0.35)
-                        })
+                        },
+                    )
                 })),
         )
         .child(div().w(px(10.)))
-        .child(icon(IconName::Close, 8., theme.muted_foreground))
+        .child(
+            div()
+                .id("hide-guide")
+                .on_click(cx.listener(|this, _, _, c| {
+                    c.stop_propagation();
+                    this.ui.hidden = true;
+                    c.notify()
+                }))
+                .child(icon(IconName::Close, 8., theme.muted_foreground)),
+        )
 }
 
 /// The handle on the divider that marks the focused session's row. The sidebar
@@ -1184,15 +1328,31 @@ fn rail(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
     let theme = cx.theme();
     let colors = shell_colors(cx);
     let sessions = shell
-        .data()
-        .focused_project()
-        .map(|project| project.sessions.as_slice())
-        .unwrap_or_default();
-    let focused = shell.data().focused.1;
+        .data
+        .projects
+        .iter()
+        .enumerate()
+        .flat_map(|(p, project)| {
+            project
+                .sessions
+                .iter()
+                .enumerate()
+                .map(move |(i, s)| (p, i, s))
+        });
     let row = shell.session_row().clone();
     let lit = shell.alert(cx);
     div()
         .id("sidebar")
+        .drag_over::<gpui_kit::ExternalPaths>(|v, _, _, _| {
+            v.bg(gpui_kit::rgba(0x9a88ee28))
+                .border_2()
+                .border_color(gpui_kit::rgb(0xc6abff))
+        })
+        .on_drop(cx.listener(|s, paths: &gpui_kit::ExternalPaths, w, c| {
+            if let Some(p) = paths.paths().first() {
+                s.drop_path(p.display().to_string(), true, w, c);
+            }
+        }))
         .test_support()
         .relative()
         .flex_shrink_0()
@@ -1211,7 +1371,7 @@ fn rail(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
             RAIL_IDENTITY - IDENTITY_BANDS[0],
             colors.identity_band,
         ))
-        .pt(px(1.))
+        .pt(ui(1.))
         .child(mark(cx))
         .child(div().h(px(3.)))
         .child(rail_button(
@@ -1233,37 +1393,60 @@ fn rail(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
         .child(div().h(px(8.)))
         .child(rail_new_session(cx))
         .child(div().h(px(19.)))
-        .children(sessions.iter().enumerate().map(|(index, session)| {
+        .child(
             div()
-                .id(ElementId::NamedInteger("rail-session".into(), index as u64))
-                .test_support()
-                .relative()
-                .w(px(splitter::RAIL_WIDTH))
-                .h(px(RAIL_TILE))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .size(px(RAIL_TILE))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(colors.session_selected_border)
-                        .bg(colors.session_selected_top)
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(session.agent.tint)
-                        .child(agent_initial(&session.agent, 16.)),
-                )
-                // The shell marks the focused session's tile on the rail's edge.
-                .when(index == focused, |tile| {
-                    tile.child(row_reporter(row.clone(), cx))
-                })
-        }))
-        .child(div().flex_1())
+                .id("rail-list")
+                .min_h_0()
+                .flex_1()
+                .overflow_y_scroll()
+                .children(
+                    sessions
+                        .enumerate()
+                        .map(|(index, (project, position, session))| {
+                            let focused = (project, position) == shell.data.focused;
+                            div()
+                                .id(ElementId::NamedInteger("rail-session".into(), index as u64))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, c| {
+                                    this.select((project, position), c)
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, e: &MouseDownEvent, w, c| {
+                                        this.open_session_menu(project, position, e.position, w, c)
+                                    }),
+                                )
+                                .test_support()
+                                .relative()
+                                .w(px(splitter::RAIL_WIDTH))
+                                .h(px(RAIL_TILE))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .size(px(RAIL_TILE))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(ui(8.))
+                                        .border_1()
+                                        .border_color(if focused {
+                                            colors.session_selected_border
+                                        } else {
+                                            colors.card_divider
+                                        })
+                                        .when(focused, |v| v.bg(colors.session_selected_top))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(session.agent.tint)
+                                        .child(agent_initial(&session.agent, 16.)),
+                                )
+                                // The shell marks the focused session's tile on the rail's edge.
+                                .when(focused, |tile| tile.child(row_reporter(row.clone(), cx)))
+                        }),
+                ),
+        )
         .child(
             div()
                 .relative()
@@ -1277,8 +1460,8 @@ fn rail(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                 .when(lit.is_none(), |dock| {
                     dock.border_t_1().border_color(theme.border)
                 })
-                .when(lit.is_some(), |dock| dock.pt(px(1.)))
-                .pr(px(10.))
+                .when(lit.is_some(), |dock| dock.pt(ui(1.)))
+                .pr(ui(10.))
                 .child(
                     div()
                         .id("rail-expand")
@@ -1288,7 +1471,7 @@ fn rail(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(6.))
+                        .rounded(ui(6.))
                         .cursor_pointer()
                         .child(icon(IconName::ChevronRight, 14., colors.secondary_text))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_rail(cx))),
@@ -1314,6 +1497,7 @@ fn rail_new_session(cx: &Context<AppShell>) -> impl IntoElement {
     let colors = shell_colors(cx);
     div()
         .id("rail-new-session")
+        .on_click(cx.listener(|this, _, w, c| this.show(super::Panel::Project, w, c)))
         .test_support()
         .aria_label(t!("sidebar.new").to_string())
         .w(px(RAIL_TILE))
@@ -1322,7 +1506,7 @@ fn rail_new_session(cx: &Context<AppShell>) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(ui(8.))
         .border_1()
         .border_color(colors.new_session_border)
         .bg(colors.new_session_fill)
@@ -1377,7 +1561,7 @@ fn rail_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(ui(8.))
         .border_1()
         .border_color(if selected {
             theme.primary.opacity(0.6)
@@ -1395,7 +1579,7 @@ fn rail_button(
             div()
                 .absolute()
                 .inset(px(2.))
-                .rounded(px(6.))
+                .rounded(ui(6.))
                 .border_1()
                 .border_color(white().opacity(0.03)),
         )

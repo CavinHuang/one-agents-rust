@@ -104,11 +104,72 @@ pub struct Agent {
     pub strip: Hsla,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Continuation {
+    Handoff,
+    Fork,
+    Review,
+}
+
+pub type ClipboardImages = Vec<std::sync::Arc<gpui_kit::Image>>;
+
+#[derive(Debug, Clone, Default)]
+pub struct Attachments {
+    pub pending: ClipboardImages,
+    /// Indexed by transcript row. Preserve the raw input separately from its
+    /// localized display label so reuse never has to parse "[Image]" out of text.
+    pub sent: std::collections::HashMap<usize, (String, ClipboardImages)>,
+}
+
+impl Attachments {
+    pub fn images(&self, row: Option<usize>) -> &[std::sync::Arc<gpui_kit::Image>] {
+        match row {
+            Some(i) => self.sent.get(&i).map_or(&[], |(_, images)| images),
+            None => &self.pending,
+        }
+    }
+}
+
+/// Snapshot of the context selected when a child was opened. Later terminal
+/// input does not rewrite the handoff document or the reviewer's brief.
+#[derive(Debug, Clone)]
+pub struct SessionSource {
+    pub parent: usize,
+    pub title: String,
+    pub kind: Continuation,
+    pub focus: String,
+    pub full: bool,
+    pub inherited: usize,
+    pub diff: Option<std::sync::Arc<str>>,
+    pub ready_at: std::time::Instant,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Activity {
+    pub phase: usize,
+    pub context: usize,
+    pub snooze_until: usize,
+    pub fork_native: bool,
+}
+
 /// One live terminal running an agent.
 #[derive(Debug, Clone)]
 pub struct Session {
+    /// Stable while the preview is running, including after restore.
+    pub id: usize,
+    pub source: Option<SessionSource>,
+    pub account: Option<String>,
+    pub font_size: Option<u8>,
+    pub mode: usize,
+    pub hide_tip: bool,
+    pub show_starters: bool,
+    pub activity: Activity,
+    pub prompts: Vec<String>,
+    pub draft: String,
+    pub attachments: Attachments,
     /// `None` until the session's first request names it.
     pub title: Option<String>,
+    pub automatic_title: Option<String>,
     pub agent: Agent,
     pub status: SessionStatus,
     /// Hours since the session last changed.
@@ -120,6 +181,9 @@ pub struct Session {
 /// A folder the user works in, with the sessions opened for it.
 #[derive(Debug, Clone)]
 pub struct Project {
+    pub path: String,
+    pub pinned: bool,
+    pub collapsed: bool,
     pub name: String,
     /// Color that highlights the project.
     pub tint: Hsla,
@@ -202,9 +266,24 @@ impl Snapshot {
         Self {
             projects: vec![Project {
                 name: "acme-api".into(),
+                path: "~/projects/acme-api".into(),
+                pinned: false,
+                collapsed: false,
                 tint: rgb(0x87c7e4).into(),
                 sessions: vec![Session {
                     title: None,
+                    automatic_title: None,
+                    id: 0,
+                    source: None,
+                    account: None,
+                    font_size: None,
+                    mode: 0,
+                    hide_tip: false,
+                    show_starters: false,
+                    activity: Default::default(),
+                    prompts: vec![],
+                    draft: String::new(),
+                    attachments: Default::default(),
                     agent: agents[0].clone(),
                     status: SessionStatus::Ready,
                     updated_hours_ago: 23,

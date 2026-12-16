@@ -1,5 +1,6 @@
 //! The title bar: the window controls on the left, the focused session in the
 //! middle, the machine's load and the history button on the right.
+use crate::shell::widgets::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::{ActiveTheme, TitleBar};
@@ -70,12 +71,12 @@ fn left(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(18.75))
+        .gap(ui(18.75))
         .child(
             Button::new("sidebar-toggle")
                 .ghost()
                 .ml(px(-1.))
-                .mt(px(1.))
+                .mt(ui(1.))
                 .child(panel_icon(colors.toggle_icon))
                 .tooltip(tooltip.to_string())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
@@ -84,6 +85,10 @@ fn left(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
             let text = tab_text(shell);
             div()
                 .id("title-tab")
+                .max_w(px(190.))
+                .truncate()
+                .cursor_pointer()
+                .on_click(cx.listener(|s, _, w, c| s.show(super::Panel::Recent, w, c)))
                 .test_support()
                 .aria_label(text.clone())
                 .font_family(if on_dashboard {
@@ -91,8 +96,8 @@ fn left(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                 } else {
                     theme.mono_font_family.clone()
                 })
-                .text_size(px(11.))
-                .line_height(px(15.))
+                .text_size(ui(11.))
+                .line_height(ui(15.))
                 .text_color(if on_dashboard {
                     theme.foreground
                 } else {
@@ -119,10 +124,42 @@ fn center(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
         .data()
         .focused_session()
         .and_then(|session| match shell.route() {
-            Route::Workspace => {
+            Route::Workspace | Route::Files if session.agent.name == "Shell" => Some(
+                div()
+                    .id("shell-badge")
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(ui(8.))
+                    .h(ui(28.))
+                    .px(ui(13.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(gpui_kit::rgb(0x191b25))
+                    .child(agent_mark(&session.agent, 13.))
+                    .child(label(
+                        "zsh",
+                        12.,
+                        FontWeight::SEMIBOLD,
+                        cx.theme().foreground,
+                    ))
+                    .into_any_element(),
+            ),
+            Route::Workspace | Route::Files => {
                 Some(session_group(session, &shell.data().quota, cx).into_any_element())
             }
-            Route::MissionControl => Some(status_pill(session.status, cx).into_any_element()),
+            Route::MissionControl => Some(
+                status_pill(
+                    shell
+                        .data()
+                        .sessions()
+                        .filter(|s| s.status == SessionStatus::Running)
+                        .count(),
+                    cx,
+                )
+                .into_any_element(),
+            ),
             Route::Dashboard => None,
         });
     div()
@@ -187,8 +224,8 @@ fn session_group(session: &Session, quota: &Quota, cx: &Context<AppShell>) -> im
                         .items_center()
                         .h_full()
                         .min_w(px(AGENT_LEAST))
-                        .pl(px(14.))
-                        .pr(px(9.5))
+                        .pl(ui(14.))
+                        .pr(ui(9.5))
                         .cursor_pointer()
                         // The agent's color is strongest at the left end.
                         .bg(horizontal(
@@ -246,9 +283,9 @@ fn quota_half(quota: &Quota, cx: &Context<AppShell>) -> impl IntoElement {
         .h_full()
         .min_w(px(AGENT_LEAST + 1.))
         .cursor_pointer()
-        .pl(px(11.))
-        .pr(px(18.))
-        .pt(px(1.))
+        .pl(ui(11.))
+        .pr(ui(18.))
+        .pt(ui(1.))
         .child(div().id("title-ring").test_support().child(ring(
             f32::from(quota.remaining_percent.unwrap_or(0)) / 100.,
             colors.lamp_waiting,
@@ -321,22 +358,22 @@ fn vertical(top: Hsla, bottom: Hsla) -> gpui_kit::Background {
 }
 
 /// The focused session's status, for the overview that has no terminal.
-fn status_pill(status: SessionStatus, cx: &App) -> impl IntoElement {
+fn status_pill(count: usize, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()
         .id("title-status-pill")
         .test_support()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(ui(6.))
         .h(px(22.))
-        .px(px(10.))
+        .px(ui(10.))
         .rounded_full()
         .border_1()
         .border_color(theme.border)
-        .child(lamp(status, 6., cx))
+        .child(lamp(SessionStatus::Running, 6., cx))
         .child(label(
-            &status_text(status),
+            &format!("{count} {}", status_text(SessionStatus::Running)),
             12.,
             FontWeight::NORMAL,
             theme.foreground,
@@ -349,47 +386,58 @@ fn right(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
     div()
         .flex()
         .items_center()
-        .when(on_dashboard, |bar| {
-            bar.child(
-                Button::new("dashboard-refresh")
-                    .ghost()
-                    .icon(IconName::RefreshCw),
-            )
-        })
         .when(!on_dashboard, |bar| {
-            bar.child(system_load(&shell.data().system, cx))
+            bar.child(system_load(
+                &shell.data().system,
+                shell.ui.panel == Some(super::Panel::Resources),
+                cx,
+            ))
         })
-        .when(shell.route() == Route::Workspace, |bar| {
-            bar.child(div().w(px(14.5)))
-                .child(
-                    div()
-                        .id("title-divider")
-                        .test_support()
-                        .mt(px(1.))
-                        .w(px(1.))
-                        .h(px(13.))
-                        .bg(colors.stat_divider),
-                )
-                .child(div().w(px(5.5)))
-                .child(
-                    Button::new("session-history")
-                        .ghost()
-                        .mt(px(1.))
-                        .child(icon(IconName::RotateCcwClock, 13., colors.history_icon))
-                        .mr(px(-6.5)),
-                )
-        })
+        .when(
+            matches!(shell.route(), Route::Workspace | Route::Files),
+            |bar| {
+                bar.child(div().w(px(14.5)))
+                    .child(
+                        div()
+                            .id("title-divider")
+                            .test_support()
+                            .mt(ui(1.))
+                            .w(px(1.))
+                            .h(px(13.))
+                            .bg(colors.stat_divider),
+                    )
+                    .child(div().w(px(5.5)))
+                    .child(
+                        Button::new("session-history")
+                            .when(shell.ui.panel == Some(super::Panel::Prompts), |el| {
+                                el.bg(colors.history_icon.opacity(0.2))
+                            })
+                            .on_click(cx.listener(|this, _, w, c| {
+                                this.run(super::CommandId::History, w, c)
+                            }))
+                            .ghost()
+                            .mt(ui(1.))
+                            .child(icon(IconName::RotateCcwClock, 13., colors.history_icon))
+                            .mr(px(-6.5)),
+                    )
+            },
+        )
 }
 
 /// The processor's load with its recent history, then the memory in use.
-fn system_load(system: &SystemLoad, cx: &App) -> impl IntoElement {
+fn system_load(system: &SystemLoad, active: bool, cx: &Context<AppShell>) -> impl IntoElement {
     let colors = shell_colors(cx);
     div()
         .id("title-system-load")
+        .rounded(ui(6.))
+        .when(active, |el| el.bg(colors.history_icon.opacity(0.18)))
+        .hover(|el| el.bg(colors.history_icon.opacity(0.12)))
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _, w, c| this.show(super::Panel::Resources, w, c)))
         .test_support()
         .flex()
         .items_center()
-        .pt(px(1.))
+        .pt(ui(1.))
         .child(figure(
             "CPU",
             10.,

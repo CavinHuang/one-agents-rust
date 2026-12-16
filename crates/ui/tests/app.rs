@@ -62,3 +62,17 @@ fn every_icon_the_shell_uses_is_bundled() {
     }
     assert!(assets::AppAssets.load("icons/not-an-icon.svg").is_err());
 }
+
+#[gpui_kit::test]
+fn native_menus_exist_before_the_first_window_becomes_active(cx: &mut TestAppContext) {
+    let _guard = support::lock_language();
+    support::init(cx);
+    cx.update(|cx| {
+        assert!(cx.windows().is_empty());
+        let menus = cx.get_menus().unwrap();
+        assert_eq!(menus.len(), 5);
+        assert_eq!(menus[0].name.as_ref(), "OneRust");
+        assert_eq!(menus[3].items.len(), 6);
+        assert_eq!(menus[4].items.len(), 22);
+    });
+}

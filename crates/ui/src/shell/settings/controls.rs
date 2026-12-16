@@ -1,5 +1,6 @@
 //! The pieces the settings are built from: a section with its title and its
 //! rows, switches, choices, badges, buttons and fields.
+use crate::shell::widgets::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::{
@@ -51,7 +52,7 @@ impl Head {
 /// A card that follows the second one on its tab. The reference leaves a
 /// point less under the first card of a tab than under the others.
 pub(super) fn lower(card: Div) -> Div {
-    card.mt(px(1.))
+    card.mt(ui(1.))
 }
 
 /// How a section is laid out: how its title stands, how wide its card is
@@ -80,12 +81,12 @@ pub(super) fn section(
         .flex_shrink_0()
         .when_some(form.width, |card, width| card.w(px(width)))
         .when(form.width.is_none(), |card| card.w_full())
-        .rounded(px(12.))
+        .rounded(ui(12.))
         .border_1()
         .border_color(colors.card)
         .bg(colors.fill)
         .pt(px(above))
-        .px(px(PAD))
+        .px(ui(PAD))
         .pb(px(form.bottom))
         .flex()
         .flex_col()
@@ -122,7 +123,7 @@ pub(super) fn titled(name: IconName, text: &str, cx: &App) -> Div {
     div()
         .flex()
         .items_center()
-        .gap(px(11.))
+        .gap(ui(11.))
         .child(icon(name, 13., colors.accent_text))
         .child(title_label(text, cx))
 }
@@ -130,8 +131,8 @@ pub(super) fn titled(name: IconName, text: &str, cx: &App) -> Div {
 /// One line of text, as tall as its font.
 pub(super) fn line(text: &str, size: f32, weight: FontWeight, color: Hsla) -> Div {
     div()
-        .text_size(px(size))
-        .line_height(px(size))
+        .text_size(ui(size))
+        .line_height(ui(size))
         .font_weight(weight)
         .text_color(color)
         .child(text.to_string())
@@ -143,8 +144,8 @@ pub(super) fn row(name: &str, description: &str, control: AnyElement, cx: &App) 
     let colors = settings_colors(cx);
     div()
         .w_full()
-        .pt(px(16.))
-        .pb(px(15.3))
+        .pt(ui(16.))
+        .pb(ui(15.3))
         .flex()
         .items_center()
         .justify_between()
@@ -154,7 +155,7 @@ pub(super) fn row(name: &str, description: &str, control: AnyElement, cx: &App) 
                 .flex_col()
                 .min_w_0()
                 .child(line(name, 12.5, FontWeight::SEMIBOLD, colors.text))
-                .child(div().h(px(8.5)))
+                .child(div().h(ui(8.5)))
                 .child(line(description, 11.5, FontWeight::NORMAL, colors.faint)),
         )
         .child(control)
@@ -163,7 +164,7 @@ pub(super) fn row(name: &str, description: &str, control: AnyElement, cx: &App) 
 /// The line between two rows of a section, or between two parts of one.
 pub(super) fn rule(cx: &App) -> Div {
     div()
-        .h(px(1.))
+        .h(ui(1.))
         .w_full()
         .flex_shrink_0()
         .bg(settings_colors(cx).rule)
@@ -273,7 +274,7 @@ pub(super) fn choice(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(ui(8.))
         .border_1()
         .border_color(if chosen {
             colors.selected_border
@@ -382,8 +383,8 @@ pub(super) fn button(
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(6.))
-        .rounded(px(8.))
+        .gap(ui(6.))
+        .rounded(ui(8.))
         .when_some(background, |button, background| button.bg(background))
         .when_some(border, |button, border| {
             button.border_1().border_color(border)
@@ -421,20 +422,20 @@ pub(super) fn icon_button(
 /// says it is live; a monospace one names a version.
 pub(super) fn badge(tone: Tone, text: &str, dot: bool, monospace: bool, cx: &App) -> Div {
     div()
-        .h(px(17.5))
-        .px(px(5.5))
+        .h(ui(17.5))
+        .px(ui(5.5))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(3.5))
-        .rounded(px(4.5))
+        .gap(ui(3.5))
+        .rounded(ui(4.5))
         .border_1()
         .border_color(tone.border)
         .bg(tone.fill)
         .when(dot, |badge| {
             badge.child(
                 div()
-                    .size(px(4.))
+                    .size(ui(4.))
                     .flex_shrink_0()
                     .rounded_full()
                     .bg(tone.text),
@@ -450,7 +451,7 @@ pub(super) fn badge(tone: Tone, text: &str, dot: bool, monospace: bool, cx: &App
 /// A dot in the color of `tone`, before what says the state something is in.
 pub(super) fn dot(tone: Tone) -> Div {
     div()
-        .size(px(8.))
+        .size(ui(8.))
         .flex_shrink_0()
         .rounded_full()
         .bg(tone.text)
@@ -464,7 +465,7 @@ pub(super) fn status(tone: Tone, text: &str, cx: &App) -> Div {
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(ui(8.))
         .child(dot(tone))
         .child(line(text, 13., FontWeight::SEMIBOLD, colors.text))
 }
@@ -482,13 +483,13 @@ pub(super) fn select(
         .test_support()
         .aria_label(text.to_string())
         .w(px(width))
-        .h(px(FIELD_HEIGHT))
+        .h(ui(FIELD_HEIGHT))
         .flex_shrink_0()
-        .px(px(12.))
+        .px(ui(12.))
         .flex()
         .items_center()
         .justify_between()
-        .rounded(px(8.))
+        .rounded(ui(8.))
         .border_1()
         .border_color(colors.field_border)
         .bg(colors.field_fill)
@@ -511,7 +512,7 @@ pub(super) fn stepper(
             .id(key)
             .test_support()
             .w(px(STEP))
-            .h(px(FIELD_HEIGHT))
+            .h(ui(FIELD_HEIGHT))
             .bg(colors.step_fill)
             .cursor_pointer()
             .flex()
@@ -527,16 +528,16 @@ pub(super) fn stepper(
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(ui(4.))
         .child(side("settings-step-less", IconName::Minus, Box::new(less)))
         .child(
             div()
                 .w(px(STEP_VALUE))
-                .h(px(FIELD_HEIGHT))
+                .h(ui(FIELD_HEIGHT))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.))
+                .rounded(ui(6.))
                 .border_1()
                 .border_color(colors.field_border)
                 .bg(colors.field_fill)

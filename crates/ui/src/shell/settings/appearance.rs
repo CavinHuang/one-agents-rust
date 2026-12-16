@@ -1,5 +1,6 @@
 //! The Appearance tab: the themes, the scenes of the backdrop, and the
 //! terminal's font with the size of the interface.
+use crate::shell::widgets::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::ActiveTheme;
@@ -20,7 +21,7 @@ use crate::{
 };
 
 /// The dark themes there are, by name.
-const THEMES: &[&str] = &[crate::theme::DARK_THEME_NAME];
+use crate::shell::prefs::{FONTS, THEMES, apply_theme};
 
 /// A card of a theme, and the room between two.
 const THEME_CARD: f32 = 138.;
@@ -86,7 +87,7 @@ pub(super) fn render(settings: &Settings, cx: &mut Context<Settings>) -> Div {
         .flex()
         .flex_col()
         .items_start()
-        .gap(px(SECTION_GAP))
+        .gap(ui(SECTION_GAP))
         .child(themes(settings, cx))
         .child(controls::lower(scenes(settings, cx)))
         .child(controls::lower(font(settings, cx)))
@@ -95,11 +96,11 @@ pub(super) fn render(settings: &Settings, cx: &mut Context<Settings>) -> Div {
 /// The themes, each on a card with a little picture of it and its name. The
 /// chosen one has the brighter frame and a check mark.
 fn themes(settings: &Settings, cx: &mut Context<Settings>) -> Div {
-    let cards = div().flex().flex_wrap().gap(px(THEME_GAP)).children(
+    let cards = div().flex().flex_wrap().gap(ui(THEME_GAP)).children(
         THEMES
             .iter()
             .enumerate()
-            .map(|(index, name)| theme_card(index, name, index == settings.prefs().theme, cx)),
+            .map(|(index, name)| theme_card(index, name.0, index == settings.prefs().theme, cx)),
     );
     controls::section(
         controls::Form {
@@ -109,7 +110,12 @@ fn themes(settings: &Settings, cx: &mut Context<Settings>) -> Div {
             bottom: controls::UNDER,
         },
         controls::title_label(&t!("settings.themes"), cx).into_any_element(),
-        None,
+        Some(
+            crate::shell::workbench::muted(crate::shell::workbench::tr(
+                "ui.hover_to_preview_click_to_apply",
+            ))
+            .into_any_element(),
+        ),
         cards.into_any_element(),
         cx,
     )
@@ -127,28 +133,28 @@ fn theme_card(
         .test_support()
         .aria_label(name.to_string())
         .w(px(THEME_CARD))
-        .h(px(THEME_HEIGHT))
+        .h(ui(THEME_HEIGHT))
         .flex_shrink_0()
-        .pt(px(4.))
-        .px(px(7.))
-        .pb(px(7.))
-        .rounded(px(9.))
+        .pt(ui(4.))
+        .px(ui(7.))
+        .pb(ui(7.))
+        .rounded(ui(9.))
         .border_1()
         .border_color(if chosen {
             colors.selected_border
         } else {
             colors.card
         })
-        .bg(colors.theme_card)
+        .bg(gpui_kit::rgb(THEMES[index].1))
         .flex()
         .flex_col()
         .items_center()
-        .child(picture(cx))
-        .child(div().h(px(8.)))
+        .child(picture(index, cx))
+        .child(div().h(ui(8.)))
         .child(
             div()
                 .w_full()
-                .h(px(20.))
+                .h(ui(20.))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -158,15 +164,18 @@ fn theme_card(
                 }),
         )
         .cursor_pointer()
+        .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+            apply_theme(if *over { index } else { this.prefs.theme }, cx)
+        }))
         .on_click(cx.listener(move |this, _, _, cx| this.update(|prefs| prefs.theme = index, cx)))
 }
 
 /// A little picture of the theme: a window in miniature, with its title bar,
 /// its sidebar of sessions and the lines of the session it shows, in the
 /// theme's colors.
-fn picture(cx: &App) -> Div {
+fn picture(index: usize, cx: &App) -> Div {
     let theme = cx.theme();
-    let colors = settings_colors(cx);
+    let sample = gpui_kit::Hsla::from(gpui_kit::rgb(THEMES[index].2));
     let bar = |width: f32, height: f32, color: Hsla, radius: f32| {
         div()
             .w(px(width))
@@ -180,23 +189,23 @@ fn picture(cx: &App) -> Div {
         div()
             .flex()
             .items_center()
-            .gap(px(3.))
+            .gap(ui(3.))
             .child(dot(agent))
             .child(bar(14., 2., name, 1.))
     };
     div()
         .w(px(PICTURE))
-        .h(px(PICTURE_HEIGHT))
+        .h(ui(PICTURE_HEIGHT))
         .flex_shrink_0()
-        .rounded(px(3.))
+        .rounded(ui(3.))
         .border_1()
         .border_color(white().opacity(0.06))
-        .bg(colors.preview)
+        .bg(gpui_kit::rgb(THEMES[index].1 + 0x040404))
         .flex()
         .flex_col()
         .child(
             div()
-                .h(px(7.))
+                .h(ui(7.))
                 .w_full()
                 .flex_shrink_0()
                 .border_b_1()
@@ -211,19 +220,19 @@ fn picture(cx: &App) -> Div {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .p(px(4.))
+                .p(ui(4.))
                 .flex()
-                .gap(px(5.))
+                .gap(ui(5.))
                 .child(
                     div()
                         .w(px(25.))
                         .flex_shrink_0()
-                        .p(px(3.))
-                        .rounded(px(2.))
+                        .p(ui(3.))
+                        .rounded(ui(2.))
                         .bg(white().opacity(0.03))
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(ui(4.))
                         .child(session(theme.accent, theme.foreground.opacity(0.75)))
                         .child(session(theme.success, theme.muted_foreground.opacity(0.6)))
                         .child(session(theme.link, theme.muted_foreground.opacity(0.6))),
@@ -234,11 +243,11 @@ fn picture(cx: &App) -> Div {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(4.5))
+                        .gap(ui(4.5))
                         .child(
                             div()
                                 .flex()
-                                .gap(px(3.))
+                                .gap(ui(3.))
                                 .child(bar(13., 4., theme.success, 2.))
                                 .child(bar(19., 4., theme.link, 2.)),
                         )
@@ -246,15 +255,15 @@ fn picture(cx: &App) -> Div {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(3.))
-                                .child(dot(theme.accent))
+                                .gap(ui(3.))
+                                .child(dot(sample))
                                 .child(bar(28., 2.5, theme.muted_foreground.opacity(0.7), 1.25)),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(3.))
+                                .gap(ui(3.))
                                 .child(dot(theme.link))
                                 .child(bar(20., 2.5, theme.muted_foreground.opacity(0.5), 1.25)),
                         ),
@@ -292,12 +301,12 @@ fn scenes(settings: &Settings, cx: &mut Context<Settings>) -> Div {
         );
     let still = div()
         .w_full()
-        .mt(px(OVER_STILL))
+        .mt(ui(OVER_STILL))
         .child(controls::rule(cx))
         .child(
             div()
-                .pt(px(STILL_TOP))
-                .pb(px(STILL_UNDER))
+                .pt(ui(STILL_TOP))
+                .pb(ui(STILL_UNDER))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -305,7 +314,7 @@ fn scenes(settings: &Settings, cx: &mut Context<Settings>) -> Div {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(8.9))
+                        .gap(ui(8.9))
                         .child(controls::line(
                             &t!("settings.still_title"),
                             13.,
@@ -342,7 +351,7 @@ fn scenes(settings: &Settings, cx: &mut Context<Settings>) -> Div {
         // The name of the section stands a little lower than the chip beside
         // it.
         div()
-            .mt(px(1.4))
+            .mt(ui(1.4))
             .child(controls::title_label(&t!("settings.scenes"), cx))
             .into_any_element(),
         Some(plain.into_any_element()),
@@ -395,10 +404,10 @@ fn scene_tile(
         .test_support()
         .aria_label(name.clone())
         .w(px(TILE))
-        .h(px(TILE_HEIGHT))
+        .h(ui(TILE_HEIGHT))
         .flex_shrink_0()
         .relative()
-        .rounded(px(10.))
+        .rounded(ui(10.))
         .border_1()
         .border_color(if chosen {
             colors.selected_border
@@ -411,8 +420,8 @@ fn scene_tile(
         .flex_col()
         .child(
             div()
-                .h(px(TILE_ICON))
-                .pl(px(TILE_SIDE))
+                .h(ui(TILE_ICON))
+                .pl(ui(TILE_SIDE))
                 .flex()
                 .items_center()
                 .child(icon(scene_icon(preset), TILE_ICON, ink)),
@@ -420,17 +429,17 @@ fn scene_tile(
         .child(div().h(px(over_icon)))
         .child(
             div()
-                .pl(px(TILE_NAME))
-                .h(px(TILE_NAME_LINE))
+                .pl(ui(TILE_NAME))
+                .h(ui(TILE_NAME_LINE))
                 .flex()
                 .items_center()
                 .child(label(&name, 12.5, FontWeight::SEMIBOLD, colors.text)),
         )
-        .child(div().h(px(TILE_UNDER_NAME)))
+        .child(div().h(ui(TILE_UNDER_NAME)))
         .child(
             div()
-                .pl(px(TILE_TEXT))
-                .pr(px(6.))
+                .pl(ui(TILE_TEXT))
+                .pr(ui(6.))
                 .flex()
                 .items_center()
                 .child(controls::line(
@@ -446,9 +455,9 @@ fn scene_tile(
                     .absolute()
                     .top(px(ON_TOP))
                     .right(px(ON_END))
-                    .h(px(17.))
-                    .px(px(6.))
-                    .rounded(px(5.))
+                    .h(ui(17.))
+                    .px(ui(6.))
+                    .rounded(ui(5.))
                     .bg(colors.accent.opacity(0.3))
                     .flex()
                     .items_center()
@@ -473,12 +482,12 @@ fn font(settings: &Settings, cx: &mut Context<Settings>) -> Div {
     let size = t!("settings.font_size", size = prefs.font_size).to_string();
     let scale = div()
         .w_full()
-        .mt(px(15.))
+        .mt(ui(15.))
         .child(controls::rule(cx))
         .child(
             div()
-                .pt(px(17.))
-                .h(px(30.))
+                .pt(ui(17.))
+                .h(ui(30.))
                 .flex()
                 .items_start()
                 .justify_between()
@@ -489,7 +498,7 @@ fn font(settings: &Settings, cx: &mut Context<Settings>) -> Div {
                     colors.text,
                 ))
                 .child(controls::line(
-                    "100%",
+                    &format!("{}%", (prefs.scale.factor() * 100.).round() as u32),
                     11.,
                     FontWeight::SEMIBOLD,
                     colors.accent_text,
@@ -497,15 +506,15 @@ fn font(settings: &Settings, cx: &mut Context<Settings>) -> Div {
         )
         .child(
             div()
-                .mt(px(11.4))
+                .mt(ui(11.4))
                 .w_full()
                 .flex()
-                .gap(px(SCALE_GAP))
+                .gap(ui(SCALE_GAP))
                 .children(
                     Scale::ALL
                         .iter()
                         .enumerate()
-                        .map(|(index, step)| scale_step(index, *step, cx)),
+                        .map(|(index, step)| scale_step(index, *step, prefs.scale, cx)),
                 ),
         );
     // The card is as wide as its font row: the field, the stepper and the
@@ -530,12 +539,62 @@ fn font(settings: &Settings, cx: &mut Context<Settings>) -> Div {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(controls::select(
-                        "settings-font",
-                        &t!("settings.font_default"),
-                        FONT_FIELD,
-                        cx,
-                    ))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(FONT_FIELD))
+                            .child(
+                                controls::select(
+                                    "settings-font",
+                                    FONTS[prefs.font],
+                                    FONT_FIELD,
+                                    cx,
+                                )
+                                .cursor_pointer()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.font_open = !this.font_open;
+                                        cx.notify()
+                                    },
+                                )),
+                            )
+                            .when(settings.font_open, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .bottom_full()
+                                        .mb(ui(5.))
+                                        .shadow_lg()
+                                        .w(px(FONT_FIELD))
+                                        .p(ui(4.))
+                                        .rounded(ui(8.))
+                                        .border_1()
+                                        .border_color(colors.card)
+                                        .bg(colors.field_fill)
+                                        .children(FONTS.iter().enumerate().map(|(i, font)| {
+                                            div()
+                                                .id(controls::numbered("font-option", i))
+                                                .test_support()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .h(ui(26.))
+                                                .px(ui(8.))
+                                                .rounded(ui(5.))
+                                                .cursor_pointer()
+                                                .hover(|v| v.bg(colors.selected_fill))
+                                                .font_family(*font)
+                                                .text_size(ui(12.))
+                                                .child(*font)
+                                                .when(i == prefs.font, |v| v.child("✓"))
+                                                .on_click(cx.listener(move |this, _, _, c| {
+                                                    this.font_open = false;
+                                                    this.update(|prefs| prefs.font = i, c)
+                                                }))
+                                        })),
+                                )
+                            }),
+                    )
                     .child(controls::stepper(
                         "settings-font-size",
                         &size,
@@ -566,21 +625,26 @@ fn font(settings: &Settings, cx: &mut Context<Settings>) -> Div {
     )
 }
 
-/// One step of the interface's size. They are shown as the reference shows
-/// them; drawing the interface at another size than the standard is left for
-/// the milestone that brings themes.
-fn scale_step(index: usize, step: Scale, cx: &App) -> ObservedElement<Stateful<Div>> {
+/// One scale choice.
+fn scale_step(
+    index: usize,
+    step: Scale,
+    current: Scale,
+    cx: &Context<Settings>,
+) -> ObservedElement<Stateful<Div>> {
     let colors = settings_colors(cx);
-    let chosen = step == Scale::Standard;
+    let chosen = step == current;
     let name = step.name();
     div()
         .id(controls::numbered("settings-scale", index))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| this.update(|prefs| prefs.scale = step, cx)))
         .test_support()
         .aria_label(name.clone())
         .flex_1()
         .min_w_0()
         .h(px(controls::FIELD_HEIGHT))
-        .rounded(px(8.))
+        .rounded(ui(8.))
         .border_1()
         .border_color(if chosen {
             colors.segment_border

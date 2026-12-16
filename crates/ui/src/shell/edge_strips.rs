@@ -71,7 +71,7 @@ pub fn shown(data: &Snapshot, mode: EdgeStrips) -> Vec<(&Agent, usize)> {
     strips
 }
 
-pub(super) fn render(shell: &AppShell) -> Option<AnyElement> {
+pub(super) fn render(shell: &AppShell, cx: &gpui_kit::Context<AppShell>) -> Option<AnyElement> {
     let mode = shell.prefs().edge_strips;
     let strips = shown(shell.data(), mode);
     if strips.is_empty() {
@@ -114,9 +114,34 @@ pub(super) fn render(shell: &AppShell) -> Option<AnyElement> {
                 }
                 .to_string();
                 let color = agent.strip;
+                let target = agent.name.clone();
                 div()
                     .id(ElementId::NamedInteger("edge-strip".into(), index as u64))
                     .test_support()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, c| {
+                        let sessions: Vec<_> = s
+                            .data
+                            .projects
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(p, item)| {
+                                item.sessions
+                                    .iter()
+                                    .enumerate()
+                                    .map(move |(i, v)| ((p, i), v))
+                            })
+                            .filter(|(_, v)| v.agent.name == target && counted(v, mode))
+                            .map(|(at, _)| at)
+                            .collect();
+                        if !sessions.is_empty() {
+                            let idx = sessions
+                                .iter()
+                                .position(|&v| v == s.data.focused)
+                                .map_or(0, |i| (i + 1) % sessions.len());
+                            s.select(sessions[idx], c);
+                        }
+                    }))
                     .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                     .w(px(WIDTH))
                     .h(px(HEIGHT))
@@ -150,6 +175,18 @@ mod tests {
     fn session(agent: &str, status: SessionStatus) -> Session {
         Session {
             title: None,
+            automatic_title: None,
+            id: 0,
+            source: None,
+            account: None,
+            font_size: None,
+            mode: 0,
+            hide_tip: false,
+            show_starters: false,
+            activity: Default::default(),
+            prompts: vec![],
+            draft: String::new(),
+            attachments: Default::default(),
             agent: Agent {
                 name: agent.into(),
                 tint: rgb(0xffffff).into(),
@@ -166,6 +203,9 @@ mod tests {
         Snapshot {
             projects: vec![
                 Project {
+                    path: String::new(),
+                    pinned: false,
+                    collapsed: false,
                     name: "one".into(),
                     tint: rgb(0xffffff).into(),
                     sessions: sessions[..2]
@@ -174,6 +214,9 @@ mod tests {
                         .collect(),
                 },
                 Project {
+                    path: String::new(),
+                    pinned: false,
+                    collapsed: false,
                     name: "two".into(),
                     tint: rgb(0xffffff).into(),
                     sessions: sessions[2..]

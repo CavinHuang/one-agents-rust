@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OneRust · 界面对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#e9eaf1;background:#191b24;font:14px system-ui}header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{padding:16px 22px;background:#252733}strong{font-size:17px;margin-right:10px}button,select{color:inherit;background:#303343;border:1px solid #484c60;border-radius:7px;padding:7px 12px;font:inherit;cursor:pointer}button:hover,button[aria-pressed=true]{background:#574771}nav{padding:14px 22px}button:disabled{opacity:.4;cursor:default}input{accent-color:#c5a5f6;width:180px}main{position:relative;margin:0 22px;display:grid;gap:12px}figure{margin:0;min-width:0}img{display:block;width:100%;height:auto}main.split{grid-template-columns:1fr 1fr}main.slide figure:last-child{position:absolute;inset:0;clip-path:inset(0 0 0 var(--cut))}main.slide:after{content:"";position:absolute;top:0;bottom:0;left:var(--cut);border-left:2px solid #d4baff}main.rail{grid-template-columns:auto 1fr}main.rail figure:first-child img{width:auto;max-width:30vw}footer{padding:16px 22px;color:#aeb3cc}a{color:#cdaaff}#error{color:#ffcb90;margin:0 22px}#name{margin-left:auto;color:#b7b7cf}
+</style>
+<header><strong>OneRust · 界面对照</strong>
+<select id="locale" aria-label="选择截图组">
+<option value="">全部页面 · 简体中文</option>
+<optgroup label="小窗口 · 960 × 600">
+<option value="zh-CN">简体中文</option><option value="en">English</option>
+<option value="zh-TW">繁體中文</option><option value="ja">日本語</option>
+<option value="ko">한국어</option><option value="es">Español</option>
+</optgroup></select><button id="prev" aria-label="上一页">←</button><select id="pages" aria-label="选择界面"></select><button id="next" aria-label="下一页">→</button><span id="name"></span></header>
+<nav><button data-mode="current">OneRust</button><button data-mode="ref">One 参考图</button><button data-mode="split">左右对照</button><button data-mode="slide">滑动对照</button><input type="range" value="50" id="cut" aria-label="对照分界线"></nav>
+<p id="error" hidden>未找到截图。请按界面验收文档生成本地预览。</p>
+<main></main>
+<footer><span>方向键切页 · 对照时左侧为 One，右侧为 OneRust。参考图含本机信息，仅供内部使用。</span><a href="ui-preview.md">验收说明</a></footer>
+<script>
+const allPages = [
+["01-workspace","工作台","workspace"],
+["02-new-project","新建项目","new-project"],
+["03-dashboard","同步进度","syncing"],
+["04-mission-control","会话总览","mission-control"],
+["05-dashboard-top","看板概览","dashboard"],
+["06-dashboard-bottom","用量与配额","usage-end"],
+["07-dashboard-by-model","按模型","breakdown-1"],
+["08-dashboard-by-project","按项目","breakdown-2"],
+["09-settings-appearance","设置 · 外观","settings-appearance"],
+["10-settings-appearance-font-scale","字体与缩放","settings-appearance-end"],
+["11-settings-general","设置 · 通用","settings-general"],
+["12-settings-general-proxy-permissions","代理与权限","settings-general-end"],
+["13-settings-agents","设置 · Agents","settings-agents"],
+["14-command-palette","命令面板","palette-still"],
+["15-files-panel","文件目录","files"],
+["16-files-changes","变更","files-changes"],
+["17-prompts-drawer","提示词足迹","prompts"],
+["18-session-context-menu","会话菜单","menu-session"],
+["19-project-context-menu","项目菜单","menu-project"],
+["20-agent-quota-popover","额度弹层","quota-still"],
+["21-agent-radial-wheel","工具轮盘","wheel"],
+["22-onboarding-checklist","引导清单","checklist"],
+["23-review-menu","审查菜单","menu-review"],
+["24-compact-rail","侧栏图标轨","rail"],
+...[240,257,274,290,307,325].map(w=>["25-sidebar-narrow-widths","侧栏 "+w+" pt","sidebar-"+w]),
+...Object.entries({
+ "guide-lamp":"引导 · 状态灯与备份","guide-confirm":"引导 · 安装确认","guide-progress":"引导 · 安装进度","guide-stop":"引导 · 中止确认","guide-ready":"引导 · 安装完成","guide-warning":"引导 · 目录提示",
+ "linked-preparing":"交接 · 整理中","linked-changes":"项目文件 · 逐行变更","linked-child":"交接 · 新会话","linked-doc":"交接 · 文档","linked-parent":"交接 · 原会话","linked-pending":"审查 · 整理中","linked-plan":"审查 · 方案","linked-tree":"会话脉络",
+ "attachment-draft":"终端 · 粘贴图片","attachment-preview":"终端 · 图片预览",
+ "states-metrics":"会话用量","states-warning":"上下文提醒","states-history":"历史分组","states-outline":"阅读与大纲","states-error":"保存失败","states-pricing":"价格与来源","states-auth":"授权失败","states-denied":"权限拒绝","states-drop":"拖放受限","states-zero":"无工具引导","states-switch":"切换安装","states-download":"下载更新","states-restart":"等待重启",
+ "selection-links":"终端 · 选择链接","selection-columns":"终端 · 矩形选择",
+ "minimum":"最小窗口 · 工作台","workspace-still":"工作台 · 静止","workspace-waiting":"工作台 · 等待确认",
+ "workspace-waiting-still":"工作台 · 等待确认（静止）","rail-waiting-still":"图标轨 · 等待确认",
+ "laptop-waiting-still":"笔记本窗口 · 等待确认","palette-query-still":"命令面板 · 搜索",
+ "quota-link-still":"额度弹层 · 悬停","backdrop-fireflies":"动态背景 · 萤火","backdrop-starfall":"动态背景 · 星雨",
+ "backdrop-bokeh":"动态背景 · 光斑","backdrop-lightning":"动态背景 · 闪电","backdrop-sweep":"动态背景 · 扫光",
+ "files-menu":"文件右键菜单",conflict:"跨窗口编辑冲突","extra-account":"Agents · 添加账号","extra-connection":"接入与备份","extra-permissions":"通用 · 权限详情","extra-diagnostics":"诊断报告","font-menu":"字体列表","theme-preview":"命令面板 · 主题预览",processes:"多会话进程列表",discard:"未保存的修改","flow-prompts":"提示词 · 展开与复用","flow-link":"终端链接确认","flow-matrix":"多会话总览","flow-windows":"跨窗口会话",guide:"新手引导","guide-next":"工作区引导",resources:"资源弹层",review:"审查范围",handoff:"交接",markdown:"Markdown 预览",editor:"编辑器","minimum-dashboard":"最小窗口 · 看板","minimum-matrix":"最小窗口 · 总览"}).map(([src,label])=>[null,label,src])
+]
+const localized = [
+ [null,"空工作区","audit-empty"],
+ [null,"第一条任务","audit-starters"],
+ [null,"建议草稿","audit-draft"],
+ [null,"设置 · 语言","audit-language"],
+ [null,"设置 · Agents","audit-agents"],
+ [null,"添加账号","audit-account"],
+ [null,"新建项目","audit-project"],
+ [null,"终端查找","audit-search"],
+ [null,"跨行选择","audit-selection"],
+ [null,"Shell 菜单","audit-shell-menu"],
+ [null,"会话重命名","audit-rename"]
+]
+const get=id=>document.getElementById(id)
+const pages=get('pages'), main=document.querySelector('main'), controls=[...document.querySelectorAll('[data-mode]')]
+const locale=get('locale')
+let mode='current', entries=allPages
+function chooseGroup(){
+ const previous=entries[pages.selectedIndex]?.[2]
+ entries=locale.value?localized:allPages.concat(localized)
+ pages.replaceChildren()
+ for(const [file,label] of entries)pages.add(new Option((file?file.slice(0,2):'＋')+'   '+label))
+ pages.selectedIndex=Math.max(0,entries.findIndex(row=>row[2]===previous))
+ view()
+}
+locale.onchange=chooseGroup
+function view(){
+ const [file,label,src]=entries[pages.selectedIndex]
+ const crop=file && parseInt(file)>=24
+ const layout=!file?'current':crop&&mode==='slide'?'split':mode
+ main.className=layout+(crop&&layout==='split'?' rail':'')
+ get('cut').hidden=layout!=='slide'
+ get('name').textContent=src+' · '+(pages.selectedIndex+1)+' / '+entries.length
+ get('error').hidden=true
+ controls.forEach(b=>{b.disabled=(!file && b.dataset.mode!=='current')||(crop&&b.dataset.mode==='slide');b.setAttribute('aria-pressed',b.dataset.mode===layout)})
+ main.replaceChildren()
+ function add(path,title){
+  const f=document.createElement('figure'),image=document.createElement('img')
+  image.alt=title+' · '+label
+  image.onerror=()=>{if(f.isConnected)get('error').hidden=false}
+  image.src=path
+  f.append(image)
+  main.append(f)
+ }
+ if(layout!=='current')add('screenshots/'+file+'.png','One')
+ if(layout!=='ref')add('../../target/ui-preview/'+src+'-'+(locale.value||'zh-CN')+'.png','OneRust')
+}
+function step(n){pages.selectedIndex=(pages.selectedIndex+n+entries.length)%entries.length;view()}
+pages.onchange=view
+get('prev').onclick=()=>step(-1)
+get('next').onclick=()=>step(1)
+get('cut').oninput=()=>main.style.setProperty('--cut',get('cut').value+'%')
+get('cut').oninput()
+controls.forEach(b=>b.onclick=()=>{mode=b.dataset.mode;view()})
+document.onkeydown=e=>{
+ if(['INPUT','SELECT'].includes(e.target.tagName))return
+ if(e.key==='ArrowRight')step(1)
+ if(e.key==='ArrowLeft')step(-1)
+}
+chooseGroup()
+</script>
+</html>
