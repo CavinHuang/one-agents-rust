@@ -17,7 +17,7 @@ use crate::{
 
 /// The key that leads to the session that waits for the user: Command and a
 /// period. The dock names it beside its message.
-pub const NEXT_WAITING_KEY: &str = "\u{2318}.";
+pub const NEXT_WAITING_KEY: &str = super::shortcuts::key("⌘.", "Ctrl+.");
 
 /// What the dock tells the user about every session at a glance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,15 +117,31 @@ pub(super) fn render(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> im
             }
             .to_string(),
         ),
-        DockSummary::Waiting(count) => (
-            colors.lamp_waiting,
-            if count == 1 {
-                t!("sidebar.dock_waiting_one", count = count)
+        DockSummary::Waiting(count) => (colors.lamp_waiting, {
+            let inputs = shell
+                .data()
+                .projects
+                .iter()
+                .flat_map(|project| &project.sessions)
+                .filter(|session| {
+                    session.status == SessionStatus::Waiting && session.activity.phase == 4
+                })
+                .count();
+            if inputs == count {
+                format!("{count} {}", super::workbench::tr("extra.input"))
+            } else if inputs > 0 {
+                format!(
+                    "{inputs} {} · {} {}",
+                    super::workbench::tr("extra.input"),
+                    count - inputs,
+                    super::workbench::tr("extra.approve")
+                )
+            } else if count == 1 {
+                t!("sidebar.dock_waiting_one", count = count).to_string()
             } else {
-                t!("sidebar.dock_waiting_other", count = count)
+                t!("sidebar.dock_waiting_other", count = count).to_string()
             }
-            .to_string(),
-        ),
+        }),
     };
     // A session that waits for the user lights the dock up in the color of
     // that state, and its line takes the place of the border.
@@ -207,10 +223,11 @@ fn waiting_pill(text: &str, color: Hsla, cx: &Context<AppShell>) -> impl IntoEle
     let colors = shell_colors(cx);
     div()
         .id("dock-pill")
+        .min_w_0()
+        .flex_shrink(1.)
         .cursor_pointer()
         .on_click(cx.listener(|s, _, _, c| s.next_waiting(c)))
         .test_support()
-        .flex_shrink_0()
         .flex()
         .items_center()
         .h(px(26.))
@@ -234,12 +251,11 @@ fn waiting_pill(text: &str, color: Hsla, cx: &Context<AppShell>) -> impl IntoEle
                 .bg(color),
         )
         .child(div().w(px(9.5)))
-        .child(label(
-            text,
-            12.,
-            FontWeight::NORMAL,
-            colors.dock_waiting_text,
-        ))
+        .child(
+            label(text, 12., FontWeight::NORMAL, colors.dock_waiting_text)
+                .min_w_0()
+                .truncate(),
+        )
         .child(div().w(px(6.5)))
         .child(
             div()

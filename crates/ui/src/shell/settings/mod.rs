@@ -7,6 +7,7 @@ pub mod agents;
 pub mod appearance;
 pub mod controls;
 pub mod general;
+mod plugins;
 
 use crate::shell::widgets::ui;
 use std::{cell::Cell, rc::Rc};
@@ -25,7 +26,7 @@ use rust_i18n::t;
 
 use super::{
     backdrop::Preset,
-    prefs::Prefs,
+    prefs::{Locale, Prefs, ThemeModeChoice},
     shortcuts,
     sidebar::brand_mark,
     widgets::{VEIL, horizontal, icon, label},
@@ -101,17 +102,79 @@ const RAIL_HEAD: f32 = 22.9;
 const ABOUT_HEIGHT: f32 = 48.8;
 const ABOUT_INSET: f32 = 13.4;
 
+/// Short labels unique to these panes, in Locale::ALL order.
+fn local(strings: [&'static str; 6]) -> &'static str {
+    strings[Locale::current() as usize]
+}
+
+pub(super) fn theme_modes() -> [(ThemeModeChoice, &'static str); 3] {
+    [
+        (
+            ThemeModeChoice::System,
+            local([
+                "跟随系统",
+                "System",
+                "跟隨系統",
+                "システム",
+                "시스템",
+                "Sistema",
+            ]),
+        ),
+        (
+            ThemeModeChoice::Light,
+            local(["浅色", "Light", "淺色", "ライト", "라이트", "Claro"]),
+        ),
+        (
+            ThemeModeChoice::Dark,
+            local(["深色", "Dark", "深色", "ダーク", "다크", "Oscuro"]),
+        ),
+    ]
+}
+
+/// In-memory examples only: changing these controls never configures a
+/// display, opens a network connection or writes terminal preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preview {
+    pub rain: u8,
+    pub lightning: u8,
+    pub ansi: bool,
+    pub per_screen: bool,
+    pub external_images: bool,
+}
+
+impl Default for Preview {
+    fn default() -> Self {
+        Self {
+            rain: 2,
+            lightning: 1,
+            ansi: true,
+            per_screen: false,
+            external_images: false,
+        }
+    }
+}
+
 /// The tabs of the settings, in the order the column lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Appearance,
     General,
     Agents,
+    Proxy,
+    System,
+    Plugins,
 }
 
 impl Tab {
     /// Every tab, in the order of the column.
-    pub const ALL: [Self; 3] = [Self::Appearance, Self::General, Self::Agents];
+    pub const ALL: [Self; 6] = [
+        Self::Appearance,
+        Self::General,
+        Self::Agents,
+        Self::Proxy,
+        Self::System,
+        Self::Plugins,
+    ];
 
     /// What the column and the band call the tab.
     fn name(self) -> String {
@@ -119,6 +182,29 @@ impl Tab {
             Self::Appearance => t!("settings.tab.appearance"),
             Self::General => t!("settings.tab.general"),
             Self::Agents => t!("settings.tab.agents"),
+            Self::Proxy => t!("settings.proxy"),
+            Self::System => {
+                return local([
+                    "系统与权限",
+                    "System & access",
+                    "系統與權限",
+                    "システムと権限",
+                    "시스템 및 권한",
+                    "Sistema y permisos",
+                ])
+                .into();
+            }
+            Self::Plugins => {
+                return local([
+                    "插件",
+                    "Plugins",
+                    "外掛",
+                    "プラグイン",
+                    "플러그인",
+                    "Complementos",
+                ])
+                .into();
+            }
         }
         .to_string()
     }
@@ -127,8 +213,13 @@ impl Tab {
     fn summary(self) -> String {
         match self {
             Self::Appearance => t!("settings.tab.appearance_sub"),
-            Self::General => t!("settings.tab.general_sub"),
+            Self::General => {
+                return format!("{} · {}", t!("settings.language"), t!("settings.workspace"));
+            }
             Self::Agents => t!("settings.tab.agents_sub"),
+            Self::Proxy => t!("ui.preview_only_no_network_request"),
+            Self::System => t!("ui.preview_only_no_system_changes"),
+            Self::Plugins => return format!("{} · {}", plugins::wechat(), plugins::ip_check()),
         }
         .to_string()
     }
@@ -139,6 +230,9 @@ impl Tab {
             Self::Appearance => IconName::Palette,
             Self::General => IconName::SlidersHorizontal,
             Self::Agents => IconName::Bot,
+            Self::Proxy => IconName::Network,
+            Self::System => IconName::BadgeCheck,
+            Self::Plugins => IconName::Grid2x2,
         }
     }
 }
@@ -152,6 +246,8 @@ pub enum SettingsEvent {
     Diagnostics,
 
     Connection(usize, usize),
+    WeChatRemote,
+    IpCheck,
     About,
     Close,
 }
@@ -216,16 +312,7 @@ impl Settings {
             }
             if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
                 if let Some(settings) = settings.upgrade() {
-                    settings.update(cx, |s, c| {
-                        if s.account.take().is_some() {
-                            c.notify()
-                        } else if s.font_open {
-                            s.font_open = false;
-                            c.notify()
-                        } else {
-                            s.close(c)
-                        }
-                    });
+                    settings.update(cx, |s, c| s.dismiss(w, c));
                 }
                 // The keystroke is the dialog's, even when a field has the focus.
                 cx.stop_propagation();
@@ -259,6 +346,15 @@ impl Settings {
         self.prefs = prefs;
         c.notify()
     }
+
+    /// Mirror an appearance change from the shell without emitting it back.
+    pub(super) fn system_mode(&mut self, light: bool, cx: &mut Context<Self>) {
+        if self.prefs.theme_mode == ThemeModeChoice::System {
+            self.prefs.select_theme_mode(ThemeModeChoice::System, light);
+            cx.notify();
+        }
+    }
+
     pub(super) fn refresh_language(
         &mut self,
         locale: super::Locale,
@@ -321,6 +417,7 @@ impl Settings {
         self.font_open = false;
         self.account = None;
         self.removal = None;
+        self.auth = None;
         self.tab = tab;
         self.offset = 0.;
         cx.notify();
@@ -340,6 +437,22 @@ impl Settings {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         cx.emit(SettingsEvent::Close);
+    }
+
+    /// Escape dismisses only the innermost interaction. Restore the settings
+    /// context when the focused field is removed along with its editor.
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.removal.take().is_some()
+            || self.auth.take().is_some()
+            || self.dismiss_account_layer()
+            || std::mem::take(&mut self.font_open)
+        {
+            self.feedback = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+        } else {
+            self.close(cx);
+        }
     }
 
     /// Scroll the sections down by `delta` points.
@@ -411,6 +524,9 @@ impl Settings {
                 colors.fill
             })
             .when(chosen, |tab| tab.bg(colors.selected_fill))
+            .when(!chosen, |tab| {
+                tab.hover(|style| style.bg(colors.selected_fill.opacity(0.55)))
+            })
             .cursor_pointer()
             .child(icon(
                 tab.icon(),
@@ -422,16 +538,20 @@ impl Settings {
                 },
             ))
             .child(div().w(px(9.6)))
-            .child(controls::line(
-                &name,
-                13.,
-                if chosen {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                },
-                if chosen { colors.text } else { colors.muted },
-            ))
+            .child(
+                controls::line(
+                    &name,
+                    13.,
+                    if chosen {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    },
+                    if chosen { colors.text } else { colors.muted },
+                )
+                .min_w_0()
+                .truncate(),
+            )
             .when(tab == Tab::Agents, |tab| {
                 tab.child(div().flex_1()).child(
                     div()
@@ -449,7 +569,15 @@ impl Settings {
                         )),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.show(tab, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.focus.focus(window, cx);
+                if this.tab != tab {
+                    this.show(tab, cx)
+                } else {
+                    this.offset = 0.;
+                    cx.notify()
+                }
+            }))
             .into_any_element()
     }
 
@@ -562,6 +690,9 @@ impl Settings {
             Tab::Appearance => appearance::render(self, cx).into_any_element(),
             Tab::General => general::render(self, cx).into_any_element(),
             Tab::Agents => agents::render(self, cx).into_any_element(),
+            Tab::Proxy => general::proxy(self, cx).into_any_element(),
+            Tab::System => general::permissions(self, cx).into_any_element(),
+            Tab::Plugins => plugins::render(cx).into_any_element(),
         };
         // The top and the bottom of the sections report where they were
         // painted, so the scroll knows how tall they are one frame later.
@@ -664,7 +795,7 @@ impl Render for Settings {
             .bg(cx.theme().background.opacity(VEIL))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close(cx)),
+                cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
             )
             .child(
                 div()

@@ -13,12 +13,14 @@ pub mod settings;
 pub mod shortcuts;
 pub mod splitter;
 
+mod companion;
 mod continuation;
 mod dashboard;
 mod details;
 mod files;
 mod main_pane;
 mod native;
+mod onboarding;
 mod panels;
 mod windows;
 mod workbench;
@@ -84,6 +86,7 @@ const DIVIDER_DRAG_THRESHOLD: f32 = 2.;
 
 pub struct AppShell {
     activation: Option<Subscription>,
+    appearance: Option<Subscription>,
     native_menu: Option<native::MenuState>,
     ui: Workbench,
     route: Route,
@@ -136,6 +139,7 @@ impl AppShell {
         }
         Self {
             activation: None,
+            appearance: None,
             native_menu: None,
             ui: Workbench {
                 steps: std::array::from_fn(|i| i < data.checklist_done as usize),
@@ -431,7 +435,7 @@ impl AppShell {
     /// choices as they stand, the scene as the palette last left it.
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
-            self.close_settings(window, cx);
+            self.settings_told(&SettingsEvent::Close, window, cx);
             return;
         }
         // One thing is over the shell at a time.
@@ -519,6 +523,17 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         match event {
+            SettingsEvent::WeChatRemote | SettingsEvent::IpCheck => {
+                let page = if matches!(event, SettingsEvent::IpCheck) {
+                    companion::Page::Ip
+                } else {
+                    companion::Page::WeChat
+                };
+                let tab = self.settings().map(|v| v.read(cx).tab());
+                self.close_settings(window, cx);
+                self.show(Panel::Companion(page), window, cx);
+                self.ui.plugin_return = tab;
+            }
             SettingsEvent::About => about::open(window, cx),
             SettingsEvent::Changed(prefs) => self.apply(*prefs, cx),
             SettingsEvent::Close => {
@@ -532,16 +547,17 @@ impl AppShell {
                     self.guide_path(path, window, cx);
                     self.focus.focus(window, cx);
                     self.ui.stage = setup::Stage::Failed(tool);
+                    self.ui.guide_theme = false;
                 }
             }
             SettingsEvent::Guide => {
-                self.ui.hidden = false;
                 self.close_settings(window, cx);
                 self.show(Panel::Guide, window, cx);
             }
             SettingsEvent::Diagnostics => {
                 self.close_settings(window, cx);
                 self.show(Panel::Diagnostics, window, cx);
+                self.ui.plugin_return = Some(settings::Tab::System);
             }
             SettingsEvent::Connection(i, tab) => {
                 self.close_settings(window, cx);
@@ -555,6 +571,8 @@ impl AppShell {
     fn apply(&mut self, prefs: Prefs, cx: &mut Context<Self>) {
         // The palette may have moved the scene on since the settings were
         // opened; the choice is what stands now.
+        self.backdrop
+            .configure(prefs.preview.rain, prefs.preview.lightning);
         if self.backdrop.preset() != prefs.scene {
             self.backdrop.set_preset(prefs.scene);
         }
@@ -630,6 +648,7 @@ impl AppShell {
             CommandId::DataDir => self.notice(placeholder::DATA_DIR, cx),
             CommandId::Install(i) => {
                 self.show(Panel::Guide, window, cx);
+                self.ui.guide_theme = false;
                 if self.ui.installed[i] {
                     self.ui.agent = i
                 } else {
@@ -684,14 +703,23 @@ impl AppShell {
                 cx.refresh_windows()
             }
             CommandId::Theme(index) => {
+                let light = index >= prefs::FIRST_LIGHT;
+                if light != (self.prefs.theme >= prefs::FIRST_LIGHT) {
+                    self.prefs.select_theme_mode(
+                        if light {
+                            prefs::ThemeModeChoice::Light
+                        } else {
+                            prefs::ThemeModeChoice::Dark
+                        },
+                        light,
+                    );
+                }
                 self.prefs.theme = index;
+                self.prefs.remembered_themes[usize::from(light)] = index;
                 prefs::apply_theme(index, cx);
                 cx.notify();
             }
-            CommandId::Guide => {
-                self.ui.hidden = false;
-                self.show(Panel::Guide, window, cx)
-            }
+            CommandId::Guide => self.show(Panel::Guide, window, cx),
             CommandId::Diagnostics => self.show(Panel::Diagnostics, window, cx),
             CommandId::About => about::open(window, cx),
             CommandId::Agents => {
@@ -726,6 +754,9 @@ impl AppShell {
                         shell.ui.backups = backups;
                         shell.ui.steps = steps;
                         shell.ui.hidden = hidden;
+                        shell
+                            .backdrop
+                            .configure(prefs.preview.rain, prefs.preview.lightning);
                         shell.backdrop.set_preset(scene);
                         shell.backdrop.set_eco(still);
                         shell
@@ -754,10 +785,12 @@ impl AppShell {
             CommandId::NextWaiting => self.next_waiting(cx),
             CommandId::Settings => self.toggle_settings(window, cx),
             CommandId::Scene(preset) => {
+                self.prefs.scene = preset;
                 self.backdrop.set_preset(preset);
                 cx.notify();
             }
             CommandId::Still(frozen) => {
+                self.prefs.still = frozen;
                 self.backdrop.set_eco(frozen);
                 cx.notify();
             }
@@ -896,6 +929,18 @@ impl Render for AppShell {
         if self.activation.is_none() {
             windows::register(window, cx);
             window.set_window_title("OneRust");
+            self.appearance = Some(cx.observe_window_appearance(window, |s, w, c| {
+                if s.prefs.theme_mode == prefs::ThemeModeChoice::System {
+                    use gpui_kit::WindowAppearance::{Light, VibrantLight};
+                    let light = matches!(w.appearance(), Light | VibrantLight);
+                    let mut prefs = s.prefs;
+                    prefs.select_theme_mode(prefs::ThemeModeChoice::System, light);
+                    s.apply(prefs, c);
+                    if let Some(settings) = s.settings() {
+                        settings.update(c, |view, c| view.system_mode(light, c));
+                    }
+                }
+            }));
             self.activation = Some(cx.observe_window_activation(window, |s, w, c| {
                 if !w.is_window_active() {
                     s.ui.selection.stop();
@@ -988,6 +1033,12 @@ impl Render for AppShell {
             .on_action(
                 cx.listener(|s, _: &shortcuts::History, w, c| s.run(CommandId::History, w, c)),
             )
+            .on_action(cx.listener(|s, _: &shortcuts::Rename, w, c| {
+                if s.ui.panel.is_none() && s.palette.is_none() && s.data.focused_session().is_some()
+                {
+                    s.show(Panel::Rename, w, c);
+                }
+            }))
             .on_action(cx.listener(|s, _: &shortcuts::CycleMode, _, c| {
                 if s.route == Route::Workspace
                     && s.ui.panel.is_none()
@@ -1061,7 +1112,13 @@ impl Render for AppShell {
                     return;
                 }
                 let key = event.keystroke.key.as_str();
-                if key == "escape" {
+                if key == "enter"
+                    && this.ui.panel == Some(Panel::Guide)
+                    && this.ui.guide_theme
+                    && this.ui.stage == setup::Stage::Choose
+                {
+                    this.confirm(w, c);
+                } else if key == "escape" {
                     if this.ui.panel.is_some() || this.ui.message.is_some() {
                         this.cancel_panel(w, c)
                     } else if this.route == Route::Workspace && this.ui.find.is_some() {

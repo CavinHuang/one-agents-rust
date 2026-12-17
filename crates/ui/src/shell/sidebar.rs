@@ -173,6 +173,46 @@ fn full(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> impl IntoElemen
         .overflow_hidden()
         .child(identity(width, shell.alert(cx), cx))
         .child(navigation(shell, density, cx))
+        .child(
+            div()
+                .id("plugin-navigation")
+                .test_support()
+                .flex()
+                .flex_shrink_0()
+                .px(ui(12.))
+                .my(ui(5.))
+                .gap(ui(5.))
+                .children(
+                    [
+                        ("sidebar-wechat", super::companion::Page::WeChat),
+                        ("sidebar-ip", super::companion::Page::Ip),
+                    ]
+                    .into_iter()
+                    .map(|(id, page)| {
+                        div()
+                            .id(id)
+                            .test_support()
+                            .aria_label(page.title())
+                            .cursor_pointer()
+                            .min_w_0()
+                            .flex_1()
+                            .h(ui(26.))
+                            .px(ui(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(ui(6.))
+                            .bg(theme.primary.opacity(0.06))
+                            .hover(|el| el.bg(theme.primary.opacity(0.14)))
+                            .text_color(theme.foreground)
+                            .text_size(ui(11.5))
+                            .child(div().truncate().child(page.title()))
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.show(super::Panel::Companion(page), w, c)
+                            }))
+                    }),
+                ),
+        )
         .child(section_header(shell, density, cx))
         .child(project_list(shell, cx))
         .when(!shell.ui.hidden, |el| {
@@ -485,7 +525,7 @@ fn navigation(shell: &AppShell, density: Density, cx: &Context<AppShell>) -> imp
             "nav.mission_control_hint",
             count = shell.data.sessions().count()
         )
-        .to_string()
+        .replace("⌘⇧M", super::shortcuts::OVERVIEW_KEY)
     });
     div()
         .id("navigation")
@@ -931,7 +971,7 @@ fn files_row(
         .child(div().w(px(5.)))
         .child(mono(&t!("sidebar.files"), 12., theme.foreground, cx))
         .child(div().flex_1())
-        .child(key_cap("⌘ O", cx))
+        .child(key_cap(super::shortcuts::FILES_KEY, cx))
 }
 
 /// A session under its project, joined to it by a line. The focused one
@@ -1092,7 +1132,7 @@ fn session_card(
                                 .when(!shell_session, |v| v.child(lamp(session.status, 6., cx)))
                                 .child(mono(
                                     &if shell_session {
-                                        "zsh".to_string()
+                                        crate::placeholder::SHELL_LABEL.to_string()
                                     } else {
                                         super::details::phase(session)
                                     },

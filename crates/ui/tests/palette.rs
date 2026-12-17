@@ -7,10 +7,15 @@ use gpui_kit::{
 };
 use onerust_ui::{
     placeholder::{SHELL, SessionStatus},
-    shell::{AppShell, CommandId, Preset, Route, SidebarMode},
+    shell::{AppShell, CommandId, Preset, Route, SidebarMode, prefs::THEMES},
 };
 
 use support::DESKTOP;
+
+// Launch, workspace, scenes, locales, connections, and application actions.
+const NON_THEME_COMMANDS: usize = 55;
+const COMMAND_COUNT: usize = NON_THEME_COMMANDS + THEMES.len();
+const LAST_COMMAND: u64 = (COMMAND_COUNT - 1) as u64;
 
 /// Whether a measurement in points lands on the expected value.
 fn near(actual: f32, expected: f32) -> bool {
@@ -154,7 +159,10 @@ fn the_palette_lists_what_the_shell_can_do_group_by_group(cx: &mut TestAppContex
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
         // Launch, workspace, backdrop, languages, themes, connections and app actions.
-        assert_eq!(window.find("palette-count").label(), Some("62"));
+        assert_eq!(
+            window.find("palette-count").label(),
+            Some(COMMAND_COUNT.to_string().as_str())
+        );
         for (index, name) in ["Start", "Workspace", "Backdrop"].iter().enumerate() {
             assert_eq!(window.find(heading(index as u64)).label(), Some(*name));
         }
@@ -163,7 +171,7 @@ fn the_palette_lists_what_the_shell_can_do_group_by_group(cx: &mut TestAppContex
         assert_eq!(window.find(item(8)).label(), Some("Open the dashboard"));
         assert_eq!(window.find(item(13)).label(), Some("Open the settings"));
         assert_eq!(window.find(item(31)).label(), Some("Freeze the scene"));
-        assert!(window.try_find(item(62)).is_none());
+        assert!(window.try_find(item(COMMAND_COUNT as u64)).is_none());
     })
     .unwrap();
 }
@@ -198,8 +206,11 @@ fn the_commands_follow_the_shell_as_it_is(cx: &mut TestAppContext) {
         draw(window, cx);
         assert_eq!(window.find(item(10)).label(), Some("Show the sidebar"));
         // A plain surface has no frame to keep, and nothing names it.
-        assert_eq!(window.find("palette-count").label(), Some("61"));
-        assert!(window.try_find(item(61)).is_none());
+        assert_eq!(
+            window.find("palette-count").label(),
+            Some((COMMAND_COUNT - 1).to_string().as_str())
+        );
+        assert!(window.try_find(item(LAST_COMMAND)).is_none());
     })
     .unwrap();
 }
@@ -255,7 +266,7 @@ fn the_arrows_move_the_highlight_around_the_list_and_after_it_the_list_scrolls(
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
         let list = window.find("palette-list").bounds();
-        let last = window.find(item(61)).bounds();
+        let last = window.find(item(LAST_COMMAND)).bounds();
         assert!(near(last.bottom().as_f32(), list.bottom().as_f32()));
     })
     .unwrap();
@@ -324,7 +335,7 @@ fn escape_closes_the_palette_and_the_shell_takes_the_keys_back(cx: &mut TestAppC
     // The shell has the focus again: its key works at once, and the palette
     // opens empty.
     press(cx, window.into(), "cmd-k");
-    assert_eq!(matched(cx, &shell), 62);
+    assert_eq!(matched(cx, &shell), COMMAND_COUNT);
 }
 
 #[gpui_kit::test]
@@ -385,7 +396,7 @@ fn the_pointer_moves_the_highlight_and_the_wheel_scrolls_the_list(cx: &mut TestA
             ScrollDelta::Pixels(point(px(0.), px(5000.))),
             cx,
         );
-        let last = window.find(item(61)).bounds();
+        let last = window.find(item(LAST_COMMAND)).bounds();
         assert!(near(last.bottom().as_f32(), list.bottom().as_f32()));
     })
     .unwrap();

@@ -45,7 +45,7 @@ fn open(cx: &mut TestAppContext, window: AnyWindowHandle) {
         "hold the language lock for the whole test"
     );
     onerust_ui::set_locale("en");
-    press(cx, window, "cmd-,");
+    press(cx, window, if cfg!(windows) { "ctrl-," } else { "cmd-," });
 }
 
 /// Draw a frame of the window.
@@ -272,6 +272,9 @@ fn the_tabs_switch_what_is_shown_and_start_the_sections_from_the_top(cx: &mut Te
         assert_eq!(window.find(tab(0)).label(), Some("Appearance"));
         assert_eq!(window.find(tab(1)).label(), Some("General"));
         assert_eq!(window.find(tab(2)).label(), Some("Agents"));
+        assert_eq!(window.find(tab(3)).label(), Some("Network proxy"));
+        assert_eq!(window.find(tab(4)).label(), Some("System & access"));
+        assert_eq!(window.find(tab(5)).label(), Some("Plugins"));
     })
     .unwrap();
 
@@ -291,6 +294,8 @@ fn the_tabs_switch_what_is_shown_and_start_the_sections_from_the_top(cx: &mut Te
         draw(window, cx);
         assert!(window.try_find("settings-reset").is_none());
         assert!(window.find("settings-restore").visible());
+        assert!(window.try_find("settings-proxy-state").is_none());
+        assert!(window.try_find("settings-permissions-check").is_none());
     })
     .unwrap();
 
@@ -322,7 +327,7 @@ fn the_sections_scroll_no_further_than_their_end_and_leave_the_scene_alone(
     let _language = support::lock_language();
     let (window, shell) = support::open_shell(cx, DESKTOP);
     open(cx, window.into());
-    show(cx, window.into(), Tab::General);
+    show(cx, window.into(), Tab::Appearance);
     let scene = shows(cx, &shell, |shell| shell.backdrop().preset());
 
     // Up is no further than the top.
@@ -337,15 +342,15 @@ fn the_sections_scroll_no_further_than_their_end_and_leave_the_scene_alone(
     scroll(cx, window.into(), 2000.);
     assert_eq!(in_settings(cx, &shell, |settings| settings.offset()), end);
 
-    // What is under the last of the buttons about the system: the line of
-    // the data folder, the end of its card and the room under it.
+    // The last control on Appearance sits above the card's lower inset
+    // and the bottom margin of the scrollable body.
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
-        let last = window.find("settings-onboarding").bounds();
+        let last = window.find(numbered("settings-scale", 3)).bounds();
         let sections = window.find("settings-sections").bounds();
         let under = sections.bottom().as_f32() - last.bottom().as_f32();
         assert!(
-            (36.5..=47.5).contains(&under),
+            (10.0..=20.0).contains(&under),
             "under the last button: {under}"
         );
     })
@@ -496,7 +501,7 @@ fn the_switches_turn_what_they_stand_for(cx: &mut TestAppContext) {
     click(cx, window.into(), "settings-restore");
     click(cx, window.into(), "settings-copy");
     click(cx, window.into(), "settings-shell");
-    scroll(cx, window.into(), 5000.);
+    show(cx, window.into(), Tab::Proxy);
     click(cx, window.into(), "settings-proxy-shell");
     let after = prefs(cx, &shell);
     assert!(!after.restore_workspace);
@@ -527,9 +532,7 @@ fn the_proxy_segments_change_what_the_box_under_them_shows(cx: &mut TestAppConte
     let _language = support::lock_language();
     let (window, shell) = support::open_shell(cx, DESKTOP);
     open(cx, window.into());
-    show(cx, window.into(), Tab::General);
-    // The proxy is under the fold: turn the wheel to the end of the tab.
-    scroll(cx, window.into(), 5000.);
+    show(cx, window.into(), Tab::Proxy);
 
     // What the system has, with the way to look again.
     cx.update_window(window.into(), |_, window, cx| {
@@ -671,14 +674,13 @@ fn appearance_and_connection_previews_respond_without_leaving_the_workspace(
         prefs(cx, &shell).scale,
         onerust_ui::shell::prefs::Scale::Compact
     );
-    show(cx, window.into(), Tab::General);
-    scroll(cx, window.into(), 5000.);
-    for id in [
-        "settings-proxy-refresh",
-        "settings-proxy-test",
-        "settings-permissions-check",
-        "settings-data-dir",
-    ] {
+    show(cx, window.into(), Tab::Proxy);
+    for id in ["settings-proxy-refresh", "settings-proxy-test"] {
+        click(cx, window.into(), id);
+        click(cx, window.into(), "settings-feedback");
+    }
+    show(cx, window.into(), Tab::System);
+    for id in ["settings-permissions-check", "settings-data-dir"] {
         click(cx, window.into(), id);
         click(cx, window.into(), "settings-feedback");
     }
@@ -691,10 +693,14 @@ fn appearance_and_connection_previews_respond_without_leaving_the_workspace(
     for id in ["settings-diagnostics", "settings-onboarding"] {
         click(cx, window.into(), id);
         assert!(!up(cx, &shell));
-        click(cx, window.into(), "panel-close");
-        open(cx, window.into());
-        show(cx, window.into(), Tab::General);
-        scroll(cx, window.into(), 5000.);
+        if id == "settings-diagnostics" {
+            click(cx, window.into(), "panel-close");
+            assert_eq!(in_settings(cx, &shell, |s| s.tab()), Tab::System);
+        } else {
+            click(cx, window.into(), "skip-guide");
+            open(cx, window.into());
+            show(cx, window.into(), Tab::System);
+        }
     }
     show(cx, window.into(), Tab::Agents);
     click(cx, window.into(), numbered("settings-agents-repair", 0));
@@ -716,7 +722,7 @@ fn appearance_and_connection_previews_respond_without_leaving_the_workspace(
     }
     click(cx, window.into(), "settings-agents-connect");
     assert!(!up(cx, &shell));
-    click(cx, window.into(), "panel-close");
+    click(cx, window.into(), "skip-guide");
     assert_eq!(shows(cx, &shell, |s| s.route()), Route::Workspace);
 }
 
@@ -877,6 +883,136 @@ fn inline_profiles_edit_choose_and_remove_in_the_small_window(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn plugin_panels_return_to_the_source_tab_without_changing_the_proxy(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, MINIMUM);
+    let w = window.into();
+    open(cx, w);
+    show(cx, w, Tab::Proxy);
+    click(cx, w, numbered("settings-proxy", Proxy::Off as usize));
+    for (origin, id) in [
+        (Tab::Proxy, "settings-proxy-ip"),
+        (Tab::Plugins, "settings-wechat"),
+        (Tab::Plugins, "settings-plugin-ip"),
+    ] {
+        show(cx, w, origin);
+        click(cx, w, id);
+        assert!(!up(cx, &shell));
+        press(cx, w, "escape");
+        assert_eq!(in_settings(cx, &shell, |s| s.tab()), origin);
+        assert_eq!(prefs(cx, &shell).proxy, Proxy::Off);
+    }
+}
+
+#[gpui_kit::test]
+fn appearance_preview_switches_family_and_resets_only_its_own_controls(cx: &mut TestAppContext) {
+    use onerust_ui::shell::prefs::{FIRST_LIGHT, THEMES, ThemeModeChoice};
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, DESKTOP);
+    let w = window.into();
+    open(cx, w);
+    click(cx, w, numbered("settings-mode", 1));
+    assert_eq!(prefs(cx, &shell).theme_mode, ThemeModeChoice::Light);
+    cx.update_window(w, |_, win, c| {
+        draw(win, c);
+        assert!(win.try_find(numbered("settings-theme", 0)).is_none());
+        assert_eq!(THEMES.len() - FIRST_LIGHT, 8);
+        for i in FIRST_LIGHT..THEMES.len() {
+            assert!(win.find(numbered("settings-theme", i)).visible());
+        }
+    })
+    .unwrap();
+    click(cx, w, numbered("settings-theme", FIRST_LIGHT));
+    assert_eq!(prefs(cx, &shell).theme, FIRST_LIGHT);
+    click(cx, w, numbered("settings-mode", 2));
+    assert!(prefs(cx, &shell).theme < FIRST_LIGHT);
+    click(cx, w, numbered("settings-scene", Preset::Rainy as usize));
+    scroll(cx, w, 5000.);
+    click(cx, w, numbered("settings-rain", 4));
+    click(cx, w, numbered("settings-lightning", 0));
+    click(cx, w, "settings-ansi");
+    click(cx, w, "settings-per-screen");
+    let sample = prefs(cx, &shell).preview;
+    assert_eq!((sample.rain, sample.lightning), (4, 0));
+    assert!(sample.per_screen && !sample.ansi);
+    show(cx, w, Tab::General);
+    click(cx, w, "settings-external-images");
+    show(cx, w, Tab::Appearance);
+    click(cx, w, "settings-reset");
+    let after = prefs(cx, &shell).preview;
+    assert!(after.external_images && after.ansi && !after.per_screen);
+    assert_eq!((after.rain, after.lightning), (2, 1));
+}
+
+#[gpui_kit::test]
+fn six_tabs_and_plugin_actions_are_reachable_at_the_largest_scale(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, MINIMUM);
+    let w = window.into();
+    open(cx, w);
+    scroll(cx, w, 5000.);
+    click(cx, w, numbered("settings-scale", 3));
+    assert_eq!(prefs(cx, &shell).scale.factor(), 1.2);
+    for (pane, id) in [
+        (Tab::Proxy, "settings-proxy-ip"),
+        (Tab::System, "settings-permissions-details"),
+        (Tab::Plugins, "settings-wechat"),
+        (Tab::Plugins, "settings-plugin-ip"),
+    ] {
+        show(cx, w, pane);
+        assert_eq!(in_settings(cx, &shell, |s| s.tab()), pane);
+        cx.update_window(w, |_, window, c| {
+            draw(window, c);
+            let frame = window.find("settings").bounds();
+            for t in Tab::ALL {
+                let button = window.find(tab(t as u64));
+                assert!(button.visible() && button.bounds().bottom() <= frame.bottom());
+            }
+            let action = window.find(id);
+            assert!(action.visible() && action.bounds().right() <= frame.right());
+            assert!(action.bounds().bottom() <= frame.bottom());
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn escape_cancels_only_the_current_profile_interaction(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, MINIMUM);
+    let w = window.into();
+    open(cx, w);
+    show(cx, w, Tab::Agents);
+    click(cx, w, numbered("settings-agents-account", 1));
+    click(cx, w, "account-browse");
+    press(cx, w, "escape");
+    cx.update_window(w, |_, window, c| {
+        draw(window, c);
+        assert!(window.find("account-form").visible());
+        assert!(window.try_find(numbered("account-folder", 0)).is_none());
+    })
+    .unwrap();
+    click(cx, w, "profile-login");
+    click(cx, w, "settings-feedback");
+    press(cx, w, "escape");
+    assert_eq!(in_settings(cx, &shell, |s| s.tab()), Tab::Agents);
+    click(cx, w, numbered("remove-profile", 0));
+    press(cx, w, "escape");
+    // The next click must ask again, not delete the profile.
+    click(cx, w, numbered("remove-profile", 0));
+    cx.update_window(w, |_, window, c| {
+        draw(window, c);
+        assert!(window.find(numbered("edit-profile", 0)).visible());
+        assert!(window.try_find("auth-accept").is_none());
+    })
+    .unwrap();
+    press(cx, w, "escape");
+    assert!(up(cx, &shell));
+    press(cx, w, "escape");
+    assert!(!up(cx, &shell));
+}
+
+#[gpui_kit::test]
 fn all_six_languages_can_be_selected_without_closing_settings(cx: &mut TestAppContext) {
     let _language = support::lock_language();
     let (window, shell) = support::open_shell(cx, MINIMUM);
@@ -906,10 +1042,11 @@ fn setup_failure_proxy_retry_and_cancel_do_not_install_software(cx: &mut TestApp
     let (window, shell) = support::open_shell(cx, DESKTOP);
     let w = window.into();
     open(cx, w);
-    show(cx, w, Tab::General);
-    scroll(cx, w, 5000.);
+    show(cx, w, Tab::Proxy);
     click(cx, w, numbered("settings-proxy", Proxy::Custom as usize));
+    show(cx, w, Tab::System);
     click(cx, w, "settings-onboarding");
+    click(cx, w, "guide-theme-next");
     click(cx, w, "panel-confirm");
     click(cx, w, numbered("guide-path", 0));
     click(cx, w, numbered("guide-install", 3));
@@ -921,8 +1058,7 @@ fn setup_failure_proxy_retry_and_cancel_do_not_install_software(cx: &mut TestApp
         .advance_clock(std::time::Duration::from_secs(2));
     cx.run_until_parked();
     click(cx, w, "install-proxy");
-    assert_eq!(in_settings(cx, &shell, |s| s.tab()), Tab::General);
-    scroll(cx, w, 5000.);
+    assert_eq!(in_settings(cx, &shell, |s| s.tab()), Tab::Proxy);
     click(cx, w, numbered("settings-proxy", Proxy::System as usize));
     press(cx, w, "escape");
     click(cx, w, "install-retry");
@@ -957,6 +1093,7 @@ fn guide_shell_recent_directory_and_install_back_preserve_workspace(cx: &mut Tes
     open(cx, w);
     show(cx, w, Tab::Agents);
     click(cx, w, "settings-agents-connect");
+    click(cx, w, "guide-theme-next");
     click(cx, w, "guide-shell");
     click(cx, w, numbered("guide-path", 0));
     click(cx, w, numbered("guide-install", 4));
@@ -991,7 +1128,14 @@ fn disabling_copy_on_select_still_allows_manual_history_copy(cx: &mut TestAppCon
             c.read_from_clipboard().unwrap().text().unwrap(),
             "unchanged"
         );
-        window.press("cmd-c", c);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            c,
+        );
         assert_eq!(c.read_from_clipboard().unwrap().text().unwrap(), "history");
     })
     .unwrap();
@@ -1004,8 +1148,7 @@ fn diagnostics_preview_update_drop_and_clean_install(cx: &mut TestAppContext) {
     let w = window.into();
     let scenarios = |cx: &mut TestAppContext| {
         open(cx, w);
-        show(cx, w, Tab::General);
-        scroll(cx, w, 5000.);
+        show(cx, w, Tab::System);
         click(cx, w, "settings-diagnostics");
         click(cx, w, "samples");
     };
@@ -1037,12 +1180,12 @@ fn diagnostics_preview_update_drop_and_clean_install(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn failed_update_can_return_from_proxy_and_retry(cx: &mut TestAppContext) {
     let _lang = support::lock_language();
-    let (win, _) = support::open_shell(cx, DESKTOP);
+    let (win, shell) = support::open_shell(cx, DESKTOP);
     let w = win.into();
     open(cx, w);
-    show(cx, w, Tab::General);
-    scroll(cx, w, 5000.);
+    show(cx, w, Tab::Proxy);
     click(cx, w, numbered("settings-proxy", Proxy::Custom as usize));
+    show(cx, w, Tab::System);
     click(cx, w, "settings-diagnostics");
     click(cx, w, "samples");
     click(cx, w, "sample-update");
@@ -1052,7 +1195,7 @@ fn failed_update_can_return_from_proxy_and_retry(cx: &mut TestAppContext) {
         .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     click(cx, w, "update-proxy");
-    scroll(cx, w, 5000.);
+    assert_eq!(in_settings(cx, &shell, |s| s.tab()), Tab::Proxy);
     click(cx, w, numbered("settings-proxy", Proxy::System as usize));
     press(cx, w, "escape");
     click(cx, w, "check-update");

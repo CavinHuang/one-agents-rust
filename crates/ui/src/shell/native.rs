@@ -236,7 +236,7 @@ mod tests {
         assert!(menus[3].items[1].is_checked());
         assert_eq!(menus[4].items.len(), 22);
         assert_eq!(menus[2].items.len(), 9);
-        let Item::Submenu(scene) = &menus[1].items[8] else {
+        let Item::Submenu(scene) = &menus[1].items[THEMES.len() + 1] else {
             panic!("missing scene menu")
         };
         assert_eq!(scene.items.len(), 7);

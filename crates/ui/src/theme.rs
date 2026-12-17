@@ -346,13 +346,14 @@ impl SceneTints {
 }
 
 /// One immutable set per theme. Canvas paint callbacks may outlive the render
-/// pass, so the seven palettes are shared across windows and test contexts.
+/// pass, so the palettes are shared across windows and test contexts.
 struct Palette(usize);
 impl Global for Palette {}
 type Colors = (ShellColors, SettingsColors);
-fn variants() -> &'static [Colors; 7] {
-    use crate::shell::prefs::{DEFAULT_THEME, THEMES};
-    static COLORS: std::sync::OnceLock<[Colors; 7]> = std::sync::OnceLock::new();
+const THEME_COUNT: usize = crate::shell::prefs::THEMES.len();
+fn variants() -> &'static [Colors; THEME_COUNT] {
+    use crate::shell::prefs::{DEFAULT_THEME, FIRST_LIGHT, THEMES};
+    static COLORS: std::sync::OnceLock<[Colors; THEME_COUNT]> = std::sync::OnceLock::new();
     COLORS.get_or_init(|| {
         let file: serde_json::Value = serde_json::from_str(DARK_THEME).expect("invalid theme");
         let shell: ShellColors =
@@ -367,6 +368,10 @@ fn variants() -> &'static [Colors; 7] {
             let (_, base, tint) = THEMES[index];
             let bg = Hsla::from(gpui_kit::rgb(base));
             let accent = Hsla::from(gpui_kit::rgb(tint));
+            if index >= FIRST_LIGHT {
+                light_variant(&mut s, &mut t, bg, accent);
+                return (s, t);
+            }
             let shade = |delta: f32| Hsla {
                 l: (bg.l + delta).clamp(0., 1.),
                 ..bg
@@ -410,6 +415,200 @@ fn variants() -> &'static [Colors; 7] {
             (s, t)
         })
     })
+}
+
+fn light_variant(s: &mut ShellColors, t: &mut SettingsColors, bg: Hsla, brand: Hsla) {
+    let color = |hex| Hsla::from(gpui_kit::rgb(hex));
+    let mix = |ink: Hsla, opacity| bg.blend(ink.opacity(opacity));
+    let ink = color(0x282520);
+    let muted = color(0x59554d);
+    let green = color(0x277248);
+    let warning = color(0x8b5811);
+    let blue = color(0x255d9c);
+    let red = color(0xa33e38);
+    let white = color(0xffffff);
+    let panel = mix(white, 0.55);
+    let control = mix(ink, 0.045);
+    let border = mix(ink, 0.16);
+    let selected = mix(brand, 0.10);
+    let selected_border = mix(brand, 0.55);
+    let project = mix(green, 0.14);
+    s.lamp_ready = green;
+    s.lamp_running = blue;
+    s.lamp_waiting = warning;
+    s.lamp_stopped = red;
+    s.secondary_text = muted;
+    s.memory = color(0x70448f);
+    s.history_icon = muted;
+    s.toggle_icon = muted;
+    s.title_border = border;
+    s.project_tint = green;
+    s.capsule = control;
+    s.capsule_border = border;
+    s.dock = control;
+    s.dock_waiting_text = warning;
+    s.dock_cap_left = selected;
+    s.dock_cap_right = control;
+    s.badge = control;
+    s.session_selected_top = panel;
+    s.session_selected_bottom = mix(brand, 0.035);
+    s.session_selected_border = selected_border;
+    s.pill_top = panel;
+    s.pill_bottom = control;
+    s.pill_border_top = border;
+    s.pill_border_bottom = selected_border;
+    s.pill_split_top = border;
+    s.pill_split_bottom = border;
+    s.pill_sheen_cool = blue;
+    s.pill_sheen_warm = brand;
+    s.ring_track = border;
+    s.quota_reset = muted;
+    s.stat_label = muted;
+    s.stat_cpu = brand;
+    s.spark_fill = selected;
+    s.stat_dot = border;
+    s.stat_divider = border;
+    s.project_tag = green;
+    s.project_selected = project;
+    s.project_selected_top = mix(green, 0.18);
+    s.project_group = control;
+    s.project_selected_border = mix(green, 0.32);
+    s.project_files_top = project;
+    s.project_files_bottom = control;
+    s.card_divider = border;
+    s.files_row_border = border;
+    s.agent_tile_border = selected_border;
+    s.target_border = selected_border;
+    s.target_fill = selected;
+    s.target_ring = brand;
+    s.target_dot = brand;
+    s.kbd_border = border;
+    s.kbd_fill = control;
+    s.kbd_text = muted;
+    s.unfold_icon = muted;
+    s.rail_tile = control;
+    s.rail_tile_border = border;
+    s.session_tab = brand;
+    s.new_session_border = selected_border;
+    s.new_session_fill = selected;
+    s.identity_top = control;
+    s.identity_band = bg;
+    s.identity_glow = brand;
+    s.identity_arc = selected_border;
+    s.identity_dash = border;
+    s.identity_name = ink;
+    s.palette_fill = panel;
+    s.palette_border = border;
+    s.palette_sheen = selected_border;
+    s.palette_accent = brand;
+    s.palette_bar_fill = selected;
+    s.palette_bar_border = selected_border;
+    s.palette_title = ink;
+    s.palette_muted = muted;
+    s.palette_bar_muted = muted;
+    s.palette_badge_border = border;
+    s.palette_badge_text = muted;
+    s.palette_cap_border = border;
+    s.palette_cap_fill = control;
+    s.palette_cap_text = ink;
+    s.palette_dot = border;
+    s.menu_fill = bg;
+    s.menu_border = border;
+    s.menu_rule = border;
+    s.menu_text = ink;
+    s.menu_icon = muted;
+    s.menu_accent = green;
+    s.menu_hover_fill = selected;
+    s.menu_hover_border = selected_border;
+    s.menu_hover_edge = selected;
+    s.menu_hover_under = selected;
+    s.menu_hover_text = ink;
+    s.quota_border = border;
+    s.quota_fill = panel;
+    s.quota_fill_bottom = bg;
+    s.quota_footer = control;
+    s.quota_footer_line = border;
+    s.quota_footer_shadow = border;
+    s.quota_rule = border;
+    s.quota_name = ink;
+    s.quota_muted = muted;
+    s.quota_detail = muted;
+    s.quota_window = ink;
+    s.quota_figure = brand;
+    s.quota_label = muted;
+    s.quota_percent = brand;
+    s.quota_plenty = green;
+    s.quota_tight = warning;
+    s.quota_low = red;
+    s.quota_unknown = muted;
+    s.quota_bar_from = brand;
+    s.quota_bar_to = mix(brand, 0.74);
+    s.quota_track = border;
+    s.quota_marker = ink;
+    s.quota_link = blue;
+    s.quota_link_hover = brand;
+
+    t.fill = bg;
+    t.header = bg;
+    t.body = bg;
+    t.frame = border;
+    t.under = border;
+    t.sheen = selected_border;
+    t.shadow = ink.opacity(0.15);
+    t.divider = border;
+    t.rule = border;
+    t.rail = control;
+    t.rail_head = control;
+    t.card = panel;
+    t.tile = border;
+    t.choice_border = border;
+    t.segment_border = selected_border;
+    t.text = ink;
+    t.label = ink;
+    t.muted = muted;
+    t.faint = muted;
+    t.accent = brand;
+    t.accent_text = brand;
+    t.on_accent = white;
+    t.selected_fill = selected;
+    t.selected_border = selected_border;
+    t.button_fill = control;
+    t.button_border = border;
+    t.button_text = ink;
+    t.outline_fill = panel;
+    t.outline_border = border;
+    t.step_fill = selected;
+    t.step_text = ink;
+    t.field_fill = panel;
+    t.field_border = border;
+    t.track = border;
+    t.track_border = border;
+    t.knob = white;
+    t.knob_ring = border;
+    let tone = |text| Tone {
+        fill: mix(text, 0.08),
+        border: mix(text, 0.24),
+        text,
+    };
+    t.ok = tone(green);
+    t.info = tone(blue);
+    t.neutral = tone(muted);
+    t.missing = tone(muted);
+    t.banner = tone(green);
+    t.banner_button = tone(green);
+    t.theme_card = panel;
+    t.preview = bg;
+    t.about_from = selected;
+    t.about_to = panel;
+    t.about_border = border;
+    t.about_text = brand;
+    let scene = |color| [mix(color, 0.07), mix(color, 0.14), color];
+    t.scenes = SceneTints {
+        rainy: scene(brand),
+        fireflies: scene(warning),
+        starfall: scene(color(0x684498)),
+        bokeh: scene(blue),
+    };
 }
 pub(crate) fn select(index: usize, cx: &mut App) {
     cx.set_global(Palette(index))

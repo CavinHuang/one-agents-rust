@@ -26,6 +26,7 @@ impl AppShell {
         }
     }
     pub(super) fn request_install(&mut self, i: usize) {
+        self.ui.guide_theme = false;
         if let Stage::Installing(old) = self.ui.stage {
             if old == i {
                 return;
@@ -100,6 +101,23 @@ impl AppShell {
         c.notify();
     }
     pub(super) fn cancel_panel(&mut self, w: &mut Window, c: &mut Ctx) {
+        if let Some(Panel::ReplacePrompt(index)) = self.ui.panel {
+            self.show(Panel::Prompts, w, c);
+            self.ui.expanded = Some(index);
+            return;
+        }
+        if matches!(
+            self.ui.panel,
+            Some(Panel::Companion(_) | Panel::Diagnostics)
+        ) && let Some(tab) = self.ui.plugin_return.take()
+        {
+            self.dismiss(w, c);
+            self.toggle_settings(w, c);
+            if let Some(settings) = self.settings() {
+                settings.update(c, |s, c| s.show(tab, c));
+            }
+            return;
+        }
         if self.ui.panel == Some(Panel::Guide) {
             match self.ui.stage {
                 Stage::Status(_) | Stage::Confirm(_) | Stage::Failed(_) => {
@@ -344,7 +362,7 @@ pub(super) fn progress(s: &AppShell, body: Div, c: &Ctx) -> Div {
                         s.toggle_settings(w, c);
                         s.ui.retry_after_settings = Some((i, path));
                         if let Some(settings) = s.settings() {
-                            settings.update(c, |v, c| v.show(settings::Tab::General, c));
+                            settings.update(c, |v, c| v.show(settings::Tab::Proxy, c));
                         }
                     },
                 ))

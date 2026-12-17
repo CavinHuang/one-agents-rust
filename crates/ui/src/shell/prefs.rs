@@ -6,8 +6,22 @@ use super::backdrop::{Backdrop, Preset};
 
 /// The default theme matches the reference workspace.
 pub const DEFAULT_THEME: usize = 2;
+#[cfg(not(target_os = "windows"))]
 pub const FONTS: [&str; 4] = ["Menlo", "Monaco", "SF Mono", "Courier New"];
-pub const THEMES: [(&str, u32, u32); 7] = [
+#[cfg(target_os = "windows")]
+pub const FONTS: [&str; 4] = ["Consolas", "Cascadia Mono", "Cascadia Code", "Courier New"];
+
+pub const DARK_PREVIEW_THEME: usize = 0;
+pub const FIRST_LIGHT: usize = 7;
+pub const PAPER_THEME: usize = 14;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeModeChoice {
+    System,
+    Light,
+    Dark,
+}
+pub const THEMES: [(&str, u32, u32); 15] = [
     ("Catppuccin Mocha", 0x1e1e2e, 0xcba6f7),
     ("Tokyo Night", 0x1a1b26, 0x7aa2f7),
     ("Dracula", 0x282a36, 0xc9a7f8),
@@ -15,9 +29,30 @@ pub const THEMES: [(&str, u32, u32); 7] = [
     ("Gruvbox Dark", 0x282828, 0xfabd2f),
     ("Rosé Pine", 0x191724, 0xebbcba),
     ("Kanagawa Wave", 0x1f1f28, 0x7e9cd8),
+    ("Pure", 0xf8f9fb, 0x2759aa),
+    ("Catppuccin Latte", 0xeff1f5, 0x394aba),
+    ("Solarized Light", 0xfdf6e3, 0x876600),
+    ("Silver", 0xeceef0, 0x4d5667),
+    ("Porcelain", 0xf1f7fa, 0x245e97),
+    ("Lavender", 0xf5f0fa, 0x684498),
+    ("Mint", 0xe9f6ef, 0x217457),
+    ("Paper", 0xf7f3ea, 0x954321),
 ];
 pub fn apply_theme(index: usize, cx: &mut gpui_kit::App) {
+    use gpui_kit::component::{Theme, ThemeMode};
     let (_, surface, accent) = THEMES[index];
+    let light = index >= FIRST_LIGHT;
+    if Theme::global(cx).is_dark() == light {
+        Theme::change(
+            if light {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            },
+            None,
+            cx,
+        );
+    }
     crate::theme::select(index, cx);
     gpui_kit::component::Theme::update(cx, |t| {
         t.background = gpui_kit::rgb(surface).into();
@@ -28,6 +63,13 @@ pub fn apply_theme(index: usize, cx: &mut gpui_kit::App) {
         })
         .into();
         t.accent = gpui_kit::rgb(accent).into();
+        if light {
+            let brand = gpui_kit::Hsla::from(gpui_kit::rgb(accent));
+            t.primary = brand;
+            t.primary_foreground = gpui_kit::white();
+            t.accent_foreground = gpui_kit::white();
+            t.title_bar = t.background;
+        }
     });
     cx.refresh_windows();
 }
@@ -198,8 +240,11 @@ impl Locale {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prefs {
     pub locale: Locale,
-    /// The dark theme, by its place among them.
+    /// The effective palette, by its place in the theme table.
     pub theme: usize,
+    pub theme_mode: ThemeModeChoice,
+    /// The last palette picked for dark and light, respectively.
+    pub remembered_themes: [usize; 2],
     pub scene: Preset,
     /// Whether the scene holds still.
     pub still: bool,
@@ -217,15 +262,38 @@ pub struct Prefs {
     pub proxy: Proxy,
     /// Whether plain shell sessions get the proxy too.
     pub proxy_for_shell: bool,
+    pub preview: super::settings::Preview,
 }
 
 impl Prefs {
+    /// Switch families, keeping the selected palette when it already belongs
+    /// to the requested family. System uses the current window appearance.
+    pub fn select_theme_mode(&mut self, mode: ThemeModeChoice, system_light: bool) {
+        self.theme_mode = mode;
+        let light = match mode {
+            ThemeModeChoice::System => system_light,
+            ThemeModeChoice::Light => true,
+            ThemeModeChoice::Dark => false,
+        };
+        let current_light = self.theme >= FIRST_LIGHT;
+        self.remembered_themes[usize::from(current_light)] = self.theme;
+        if light != current_light {
+            self.theme = self.remembered_themes[usize::from(light)];
+        }
+    }
+
     /// Put the appearance back to what it was: the theme, the scene and its
     /// still frame, the size of the terminal's font and of the interface.
     /// Nothing else moves.
     pub fn reset_appearance(&mut self) {
         let defaults = Self::default();
         self.theme = defaults.theme;
+        self.theme_mode = defaults.theme_mode;
+        self.remembered_themes = defaults.remembered_themes;
+        self.preview = super::settings::Preview {
+            external_images: self.preview.external_images,
+            ..Default::default()
+        };
         self.scene = defaults.scene;
         self.still = defaults.still;
         self.font_size = defaults.font_size;
@@ -241,6 +309,8 @@ impl Default for Prefs {
         Self {
             locale: Locale::current(),
             theme: DEFAULT_THEME,
+            theme_mode: ThemeModeChoice::Dark,
+            remembered_themes: [DARK_PREVIEW_THEME, PAPER_THEME],
             scene: backdrop.preset(),
             still: backdrop.eco(),
             font_size: 18,
@@ -252,6 +322,7 @@ impl Default for Prefs {
             enhanced_shell: true,
             proxy: Proxy::System,
             proxy_for_shell: false,
+            preview: Default::default(),
         }
     }
 }
@@ -265,6 +336,21 @@ mod tests {
         let codes: Vec<_> = Locale::ALL.iter().map(|locale| locale.code()).collect();
         assert_eq!(codes, ["zh-CN", "en", "zh-TW", "ja", "ko", "es"]);
         assert!(Locale::ALL.contains(&Locale::current()));
+    }
+
+    #[test]
+    fn system_appearance_uses_the_selected_family_and_remembers_each_palette() {
+        let mut prefs = Prefs {
+            theme: 1,
+            ..Default::default()
+        };
+        prefs.select_theme_mode(ThemeModeChoice::System, true);
+        assert_eq!(prefs.theme, PAPER_THEME);
+        prefs.theme = FIRST_LIGHT + 3;
+        prefs.select_theme_mode(ThemeModeChoice::Dark, true);
+        assert_eq!(prefs.theme, 1);
+        prefs.select_theme_mode(ThemeModeChoice::Light, false);
+        assert_eq!(prefs.theme, FIRST_LIGHT + 3);
     }
 
     #[test]

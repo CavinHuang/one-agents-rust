@@ -87,8 +87,14 @@ pub fn detections() -> Vec<Detection> {
 pub const DETECTED_PROXY: &str = "http://127.0.0.1:7890";
 /// How many diagnostic reports the sample pretends there are.
 pub const DIAGNOSTIC_REPORTS: usize = 2;
-/// Where the application keeps its data on this machine.
-pub const DATA_DIR: &str = "~/Library/Application Support/OneRust";
+/// The platform shell shown by the simulated terminal.
+pub const SHELL_LABEL: &str = if cfg!(windows) { "PowerShell" } else { "zsh" };
+/// A sample path only; no system folders are accessed.
+pub const DATA_DIR: &str = if cfg!(windows) {
+    r"%APPDATA%\OneRust"
+} else {
+    "~/Library/Application Support/OneRust"
+};
 /// When the sample pretends the agents were last detected, as a clock reads it.
 pub const DETECTED_AT: &str = "14:05:32";
 
@@ -266,7 +272,12 @@ impl Snapshot {
         Self {
             projects: vec![Project {
                 name: "acme-api".into(),
-                path: "~/projects/acme-api".into(),
+                path: if cfg!(windows) {
+                    r"C:\Projects\acme-api"
+                } else {
+                    "~/projects/acme-api"
+                }
+                .into(),
                 pinned: false,
                 collapsed: false,
                 tint: rgb(0x87c7e4).into(),

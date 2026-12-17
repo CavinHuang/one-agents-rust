@@ -20,7 +20,11 @@ fn create_a_project_and_switch_between_matrix_snapshots(cx: &mut TestAppContext)
         assert_eq!(data.projects.len(), 2);
         assert_eq!(
             data.focused_project().unwrap().path,
-            "~/projects/test-project"
+            if cfg!(windows) {
+                r"C:\Projects\test-project"
+            } else {
+                "~/projects/test-project"
+            }
         );
         assert_eq!(data.focused_session().unwrap().agent.name, "Codex");
         w.click("nav-mission-control", c);
@@ -227,7 +231,14 @@ fn draft_and_multiline_paste_stay_local_to_a_session(cx: &mut TestAppContext) {
         c.write_to_clipboard(gpui_kit::ClipboardItem::new_string("one\ntwo".into()));
     })
     .unwrap();
-    cx.simulate_keystrokes(window.into(), "cmd-v");
+    cx.simulate_keystrokes(
+        window.into(),
+        if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        },
+    );
     cx.update_window(window.into(), |_, w, c| {
         w.render_frame(c);
         assert!(w.find("paste-preview").visible());
@@ -389,7 +400,7 @@ fn terminal_rows_copy_or_interrupt_and_links_need_confirmation(cx: &mut TestAppC
         w.press("ctrl-v", c);
         assert_eq!(shell.read(c).data().focused_session().unwrap().draft, line);
         w.press("ctrl-c", c);
-        assert_eq!(shell.read(c).data().focused_session().unwrap().draft, "");
+        assert_eq!(shell.read(c).data().focused_session().unwrap().draft, line);
         w.click(id("terminal-link", 0), c);
         assert!(w.find("link-copy").visible());
         w.click("link-cancel", c);
@@ -470,7 +481,14 @@ fn concurrent_edits_preserve_both_versions_until_the_user_decides(cx: &mut TestA
             w.click("sample-files", c);
             w.click(id("file", 0), c);
             w.click("markdown-edit", c);
-            w.press("cmd-a", c);
+            w.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-a"
+                } else {
+                    "ctrl-a"
+                },
+                c,
+            );
             w.input(draft, c);
         })
         .unwrap();
@@ -576,7 +594,14 @@ fn paste_preview_remove_and_reuse_session_images(cx: &mut TestAppContext) {
         c.write_to_clipboard(ClipboardItem::new_image(&image));
     })
     .unwrap();
-    cx.simulate_keystrokes(window.into(), "cmd-v ctrl-v");
+    cx.simulate_keystrokes(
+        window.into(),
+        if cfg!(target_os = "macos") {
+            "cmd-v ctrl-v"
+        } else {
+            "ctrl-v ctrl-v"
+        },
+    );
     cx.update_window(window.into(), |_, w, c| {
         w.render_frame(c);
         let session = shell.read(c).data().focused_session().unwrap();
@@ -626,6 +651,27 @@ fn paste_preview_remove_and_reuse_session_images(cx: &mut TestAppContext) {
         let session = shell.read(c).data().focused_session().unwrap();
         assert_eq!(session.draft, "draft");
         assert_eq!(*session.attachments.pending[0], image);
+        w.press("cmd-d", c);
+        w.click(id("prompt", 0), c);
+        w.click(id("reuse", 0), c);
+        w.click("reuse-cancel", c);
+        assert_eq!(
+            shell
+                .read(c)
+                .data()
+                .focused_session()
+                .unwrap()
+                .attachments
+                .pending
+                .len(),
+            1
+        );
+        w.click(id("reuse", 0), c);
+        w.click("reuse-replace", c);
+        let session = shell.read(c).data().focused_session().unwrap();
+        assert_eq!(session.draft, "draft");
+        assert_eq!(session.attachments.pending.len(), 1);
+        assert_eq!(*session.attachments.pending[0], image);
         w.click(id("remove-image", 0), c);
         assert!(
             shell
@@ -639,7 +685,21 @@ fn paste_preview_remove_and_reuse_session_images(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
-    cx.simulate_keystrokes(window.into(), "ctrl-c ctrl-v enter");
+    cx.simulate_keystrokes(window.into(), "ctrl-c");
+    cx.update(|c| {
+        assert_eq!(
+            shell.read(c).data().focused_session().unwrap().draft,
+            "draft"
+        )
+    });
+    cx.simulate_keystrokes(
+        window.into(),
+        if cfg!(target_os = "macos") {
+            "cmd-a backspace ctrl-v enter"
+        } else {
+            "ctrl-a backspace ctrl-v enter"
+        },
+    );
     cx.update(|c| {
         let session = shell.read(c).data().focused_session().unwrap();
         assert_eq!(session.prompts.len(), 2);
@@ -814,7 +874,14 @@ fn saved_changes_and_review_keep_the_same_patch_after_later_edits(cx: &mut TestA
             w.click("sample-files", c);
             w.click(id("file", 0), c);
             w.click("markdown-edit", c);
-            w.press("cmd-a", c);
+            w.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-a"
+                } else {
+                    "ctrl-a"
+                },
+                c,
+            );
             w.input(
                 "# Demo\n\nA local workspace for agent sessions.\n\n## Getting started\n\n新内容",
                 c,
@@ -843,7 +910,14 @@ fn saved_changes_and_review_keep_the_same_patch_after_later_edits(cx: &mut TestA
         w.click("files-tab", c);
         w.click(id("file", 0), c);
         w.click("markdown-edit", c);
-        w.press("cmd-a", c);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            c,
+        );
         w.input("later edit", c);
         w.press("cmd-s", c);
         w.click("close-files", c);
@@ -937,6 +1011,7 @@ fn first_task_suggestions_are_editable_and_do_not_submit_on_click(cx: &mut TestA
         );
         w.press("cmd-w", c);
         w.click("reopen", c);
+        w.click("guide-theme-next", c);
         w.click("panel-confirm", c);
         w.click("panel-confirm", c);
         w.click("dismiss-starters", c);
@@ -992,7 +1067,14 @@ fn terminal_drag_selects_partial_utf8_lines_in_both_directions(cx: &mut TestAppC
                 "中文123\nxyz"
             );
             c.write_to_clipboard(ClipboardItem::new_string("".into()));
-            w.press("cmd-c", c);
+            w.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-c"
+                } else {
+                    "ctrl-c"
+                },
+                c,
+            );
             assert_eq!(
                 c.read_from_clipboard().unwrap().text().unwrap(),
                 "中文123\nxyz"
@@ -1024,12 +1106,33 @@ fn soft_wrapping_and_find_do_not_change_copied_text(cx: &mut TestAppContext) {
             point(b.right() - px(4.), b.bottom() - px(6.)),
             c,
         );
-        w.press("cmd-c", c);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            c,
+        );
         assert_eq!(c.read_from_clipboard().unwrap().text().unwrap(), prompt);
         w.click("terminal-entry", c);
         w.input("editable draft", c);
-        w.press("cmd-a", c);
-        w.press("cmd-c", c);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            c,
+        );
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            c,
+        );
         assert_eq!(
             c.read_from_clipboard().unwrap().text().unwrap(),
             "editable draft"
@@ -1050,7 +1153,14 @@ fn terminal_paste_replaces_input_selection_and_respects_cursor(cx: &mut TestAppC
             shell.read(c).data().focused_session().unwrap().draft,
             "ab中文c"
         );
-        w.press("cmd-a", c);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            c,
+        );
         w.press("ctrl-v", c);
         assert_eq!(
             shell.read(c).data().focused_session().unwrap().draft,
@@ -1310,6 +1420,229 @@ fn pricing_can_be_opened_at_minimum_width(cx: &mut TestAppContext) {
         w.click("nav-dashboard", c);
         w.click("coverage", c);
         w.click("pricing-done", c);
+        assert!(w.try_find("workbench-panel").is_none());
+    })
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn windows_shortcuts_dispatch_from_the_workspace_and_settings(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = open_shell(cx, DESKTOP);
+    cx.simulate_keystrokes(window.into(), "ctrl-,");
+    cx.update(|c| assert!(shell.read(c).settings().is_some()));
+    cx.simulate_keystrokes(window.into(), "ctrl-,");
+    cx.update(|c| assert!(shell.read(c).settings().is_none()));
+    cx.simulate_keystrokes(window.into(), "ctrl-k");
+    cx.update(|c| assert!(shell.read(c).palette().is_some()));
+    cx.simulate_keystrokes(window.into(), "escape");
+    cx.update_window(window.into(), |_, w, c| {
+        w.press("ctrl-shift-r", c);
+        assert!(w.find("rename-cancel").visible());
+        w.press("escape", c);
+        w.press("ctrl-shift-h", c);
+        assert!(w.find("workbench-panel").visible());
+        w.press("ctrl-shift-h", c);
+        assert!(w.try_find("workbench-panel").is_none());
+        w.press("ctrl-shift-m", c);
+        assert_eq!(shell.read(c).route(), Route::MissionControl);
+        w.press("ctrl-shift-u", c);
+        assert_eq!(shell.read(c).route(), Route::Dashboard);
+        w.press("ctrl-shift-o", c);
+        assert_eq!(shell.read(c).route(), Route::Files);
+        w.press("ctrl-shift-o", c);
+        assert_eq!(shell.read(c).route(), Route::Workspace);
+        w.press("ctrl-n", c);
+        assert_eq!(
+            shell.read(c).data().focused_session().unwrap().agent.name,
+            "Shell"
+        );
+        w.press("ctrl-w", c);
+        assert_ne!(
+            shell.read(c).data().focused_session().unwrap().agent.name,
+            "Shell"
+        );
+    })
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn windows_app_menu_and_compact_explorer_at_maximum_scale(cx: &mut TestAppContext) {
+    use onerust_ui::shell::prefs::{Scale, ThemeModeChoice};
+    let _language = support::lock_language();
+    let (window, shell) = open_shell(cx, MINIMUM);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("app-menu", c);
+        w.click(id("app-mode", 1), c);
+        assert_eq!(shell.read(c).prefs().theme_mode, ThemeModeChoice::Light);
+        w.click(id("app-color", 14), c);
+        assert_eq!(shell.read(c).prefs().theme, 14);
+        w.click(id("app-mode", 2), c);
+        assert_eq!(shell.read(c).prefs().theme_mode, ThemeModeChoice::Dark);
+        w.click(id("app-scale", 3), c);
+        assert_eq!(shell.read(c).prefs().scale, Scale::ExtraLarge);
+        w.press("escape", c);
+        let start = w.find("sidebar-divider").bounds().center();
+        w.drag(start, gpui_kit::point(gpui_kit::px(440.), start.y), c);
+        w.press("ctrl-shift-o", c);
+        assert!(w.try_find("files-tab").is_none());
+        w.click("sample-files", c);
+        w.click(id("file", 0), c);
+        assert!(w.try_find("files-tab").is_none());
+        assert!(w.find("markdown-edit").visible());
+        w.click("toggle-tree", c);
+        assert!(w.find("files-tab").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn explicit_windows_paths_keep_the_leaf_and_absolute_file_separator(cx: &mut TestAppContext) {
+    let (window, shell) = support::open_shell_with(cx, DESKTOP, support::empty_workspace());
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("change-folder", c);
+        w.input(r"D:\Workspaces\Mock Project\", c);
+        w.click("panel-confirm", c);
+        let project = shell.read(c).data().focused_project().unwrap();
+        assert_eq!(project.name, "Mock Project");
+        assert_eq!(project.path, r"D:\Workspaces\Mock Project");
+        w.click("project-files", c);
+        w.click("sample-files", c);
+        w.right_click(id("file", 1), c);
+        w.click(id("file-menu", 3), c);
+        assert_eq!(
+            c.read_from_clipboard().unwrap().text().as_deref(),
+            Some(r"D:\Workspaces\Mock Project\src\main.rs")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn pending_input_and_approval_offer_distinct_controls(cx: &mut TestAppContext) {
+    use onerust_ui::placeholder::SessionStatus;
+    let (window, shell) = open_shell(cx, DESKTOP);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("telemetry", c);
+        w.click(id("phase", 8), c);
+        assert!(w.find(id("decision", 1)).visible());
+        assert!(w.try_find("continue-input").is_none());
+        w.click("terminal-entry", c);
+        w.press("ctrl-c", c);
+        assert_eq!(
+            shell.read(c).data().focused_session().unwrap().status,
+            SessionStatus::Waiting
+        );
+        w.click("telemetry", c);
+        w.click(id("phase", 4), c);
+        assert!(w.find("continue-input").visible());
+        assert!(w.try_find(id("decision", 1)).is_none());
+        w.click("continue-input", c);
+        w.input("response", c);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window.into(), "enter");
+    cx.update(|c| {
+        let item = shell.read(c).data().focused_session().unwrap();
+        assert_eq!(item.status, SessionStatus::Running);
+        assert_eq!(item.prompts.last().unwrap(), "response");
+    });
+}
+
+#[gpui_kit::test]
+fn reusing_a_prompt_protects_unsent_input_and_escape_restores_history(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, DESKTOP);
+    cx.simulate_input(window.into(), "first");
+    cx.simulate_keystrokes(window.into(), "enter");
+    cx.simulate_input(window.into(), "new");
+    cx.update_window(window.into(), |_, w, c| {
+        w.press("cmd-d", c);
+        w.click(id("prompt", 0), c);
+        w.click(id("reuse", 0), c);
+        assert!(w.find("reuse-replace").visible());
+        w.press("escape", c);
+        assert!(w.find(id("reuse", 0)).visible());
+        assert_eq!(shell.read(c).data().focused_session().unwrap().draft, "new");
+        w.click(id("reuse", 0), c);
+        w.click("reuse-append", c);
+        let item = shell.read(c).data().focused_session().unwrap();
+        assert_eq!(item.draft, "new\nfirst");
+        assert_eq!(item.prompts.len(), 1);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn editor_can_resume_after_changing_tabs_and_leaving_for_dashboard(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, DESKTOP);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("project-files", c);
+        w.click("sample-files", c);
+        w.click(id("file", 0), c);
+        w.click("markdown-edit", c);
+        w.input("local draft", c);
+        w.click("changes-tab", c);
+        w.click("resume-draft", c);
+        w.press("cmd-shift-d", c);
+        assert_eq!(shell.read(c).route(), Route::Dashboard);
+        w.press("cmd-o", c);
+        w.click("resume-draft", c);
+        w.press(if cfg!(windows) { "ctrl-s" } else { "cmd-s" }, c);
+        w.click("file-copy", c);
+        assert!(
+            c.read_from_clipboard()
+                .unwrap()
+                .text()
+                .unwrap()
+                .contains("local draft")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn preview_tools_cancel_timeout_retry_and_open_mock_sessions(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = open_shell(cx, DESKTOP);
+    onerust_ui::set_locale("en");
+    let step = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    };
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("sidebar-wechat", c);
+        let initial = w.find("probe-status").label().unwrap().to_string();
+        w.click("preview-probe", c);
+        assert_ne!(w.find("probe-status").label(), Some(initial.as_str()));
+        w.click("preview-probe", c);
+        assert_eq!(w.find("probe-status").label(), Some(initial.as_str()));
+        w.press("escape", c);
+        w.click("sidebar-ip", c);
+        w.click("preview-probe", c);
+    })
+    .unwrap();
+    step(cx);
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert_eq!(w.find("probe-status").label(), Some("Connection timed out"));
+        w.click("preview-probe", c);
+    })
+    .unwrap();
+    step(cx);
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert_eq!(w.find("probe-status").label(), Some("192.0.2.8"));
+        w.press("escape", c);
+        w.click("app-notifications", c);
+        w.press("escape", c);
+        w.click("app-logs", c);
+        let item = shell.read(c).data().focused_session().unwrap().id;
+        w.click(id("preview-session", item as u64), c);
+        assert_eq!(shell.read(c).route(), Route::Workspace);
         assert!(w.try_find("workbench-panel").is_none());
     })
     .unwrap();

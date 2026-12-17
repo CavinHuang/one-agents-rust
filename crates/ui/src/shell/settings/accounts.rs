@@ -3,13 +3,13 @@
 use super::{Settings, Tab, controls};
 use crate::shell::{
     widgets::{agent_mark, ui},
-    workbench::{Profile, bold, col, muted, row, spacer, tr, txt},
+    workbench::{Profile, bold, col, muted, row, spacer, tr},
 };
+use crate::theme::settings_colors;
 use gpui_kit::{
-    AnyElement, Context, Div, ElementId, Entity, Styled, TestSupportExt as _, Window,
+    AnyElement, Context, Div, ElementId, Entity, FontWeight, Styled, TestSupportExt as _, Window,
     component::input::{Input, InputState},
     prelude::*,
-    rgb, rgba,
 };
 
 pub(super) struct Editor {
@@ -21,6 +21,15 @@ pub(super) struct Editor {
     error: Option<&'static str>,
 }
 impl Settings {
+    pub(super) fn dismiss_account_layer(&mut self) -> bool {
+        if let Some(editor) = self.account.as_mut()
+            && std::mem::take(&mut editor.browse)
+        {
+            return true;
+        }
+        self.account.take().is_some()
+    }
+
     pub(in crate::shell) fn open_account(
         &mut self,
         tool: usize,
@@ -44,7 +53,11 @@ impl Settings {
                 [
                     format!("{} {n}", tr("ui.account")),
                     format!("{first}{n}"),
-                    format!("~/.{first}-{n}"),
+                    if cfg!(windows) {
+                        format!(r"%USERPROFILE%\.{first}-{n}")
+                    } else {
+                        format!("~/.{first}-{n}")
+                    },
                 ]
             },
             |p| [p.label.clone(), p.alias.clone(), p.directory.clone()],
@@ -124,6 +137,7 @@ pub(super) fn action(
     c: &Context<Settings>,
     run: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
 ) -> AnyElement {
+    let colors = settings_colors(c);
     row()
         .id(id)
         .test_support()
@@ -131,11 +145,24 @@ pub(super) fn action(
         .px(ui(11.))
         .rounded(ui(7.))
         .border_1()
-        .border_color(rgba(0xffffff22))
-        .bg(rgb(if active { 0xc9a7f8 } else { 0x45415a }))
+        .border_color(colors.button_border)
+        .bg(if active {
+            colors.accent
+        } else {
+            colors.button_fill
+        })
         .cursor_pointer()
         .hover(|v| v.opacity(0.82))
-        .child(txt(text, 12., if active { 0x232530 } else { 0xf3efff }))
+        .child(controls::line(
+            text,
+            12.,
+            FontWeight::MEDIUM,
+            if active {
+                colors.on_accent
+            } else {
+                colors.button_text
+            },
+        ))
         .on_click(c.listener(move |s, _, w, c| {
             run(s, w, c);
             c.notify()
@@ -144,6 +171,8 @@ pub(super) fn action(
 }
 pub(super) fn render(settings: &Settings, c: &Context<Settings>) -> Option<AnyElement> {
     let editor = settings.account.as_ref()?;
+    let colors = settings_colors(c);
+    let muted = |value: &str| muted(value).text_color(colors.muted);
     let field = |i: usize| {
         row()
             .flex_1()
@@ -151,8 +180,8 @@ pub(super) fn render(settings: &Settings, c: &Context<Settings>) -> Option<AnyEl
             .h(ui(30.))
             .rounded(ui(7.))
             .border_1()
-            .border_color(rgb(0x464959))
-            .bg(rgb(0x272936))
+            .border_color(colors.field_border)
+            .bg(colors.field_fill)
             .px(ui(11.))
             .child(
                 Input::new(&editor.fields[i])
@@ -173,17 +202,22 @@ pub(super) fn render(settings: &Settings, c: &Context<Settings>) -> Option<AnyEl
                 .rounded(ui(6.))
                 .border_1()
                 .border_color(if selected {
-                    rgba(0xa8bbffff)
+                    colors.selected_border
                 } else {
-                    rgba(0xffffff16)
+                    colors.card
                 })
                 .bg(if selected {
-                    rgba(0x94aaff35)
+                    colors.selected_fill
                 } else {
-                    rgba(0x15161d22)
+                    colors.field_fill
                 })
                 .child(agent_mark(a, 13.))
-                .child(txt(&a.name, 11.5, 0xe6e7f1));
+                .child(controls::line(
+                    &a.name,
+                    11.5,
+                    FontWeight::MEDIUM,
+                    colors.text,
+                ));
             if i == 0 || editor.editing.is_some() {
                 return item
                     .opacity(if selected { 1. } else { 0.4 })
@@ -192,7 +226,7 @@ pub(super) fn render(settings: &Settings, c: &Context<Settings>) -> Option<AnyEl
             item.id(("account-tool", i))
                 .test_support()
                 .cursor_pointer()
-                .hover(|v| v.bg(rgba(0xffffff18)))
+                .hover(|v| v.bg(colors.selected_fill))
                 .on_click(c.listener(move |s, _, w, c| s.open_account(i, None, w, c)))
                 .into_any_element()
         }));
@@ -216,26 +250,29 @@ pub(super) fn render(settings: &Settings, c: &Context<Settings>) -> Option<AnyEl
             .gap(ui(10.))
             .rounded(ui(10.))
             .border_1()
-            .border_color(rgb(0x5b698b))
-            .bg(rgb(0x2b2e3c))
+            .border_color(colors.card)
+            .bg(colors.fill)
             .child(
                 row()
                     .child(
                         col()
                             .gap(ui(5.))
-                            .child(bold(
-                                if editor.editing.is_some() {
-                                    tr("ui.edit_account")
-                                } else {
-                                    tr("ui.add_agent_account")
-                                },
-                                13.,
-                            ))
+                            .child(
+                                bold(
+                                    if editor.editing.is_some() {
+                                        tr("ui.edit_account")
+                                    } else {
+                                        tr("ui.add_agent_account")
+                                    },
+                                    13.,
+                                )
+                                .text_color(colors.text),
+                            )
                             .child(muted(tr("ui.use_a_separate_directory_and_an"))),
                     )
                     .child(spacer())
                     .child(
-                        txt("×", 15., 0xc8cbd6)
+                        controls::line("×", 15., FontWeight::MEDIUM, colors.label)
                             .id("close-account")
                             .test_support()
                             .cursor_pointer()
@@ -291,34 +328,48 @@ pub(super) fn render(settings: &Settings, c: &Context<Settings>) -> Option<AnyEl
             )
             .when(editor.browse, |v| {
                 v.child(
-                    row().gap(ui(8.)).children(
-                        ["~/profiles", "~/workspace/profiles", "~/Documents"]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, path)| {
-                                action(("account-folder", i), path, false, c, move |s, w, c| {
-                                    let e = s.account.as_mut().unwrap();
-                                    let alias = e.fields[1].read(c).value();
-                                    e.fields[2].update(c, |f, c| {
-                                        f.set_value(format!("{path}/{alias}"), w, c)
-                                    });
-                                    e.browse = false
-                                })
-                            }),
+                    row().flex_wrap().gap(ui(8.)).children(
+                        (if cfg!(windows) {
+                            [r"D:\profiles", r"D:\workspace\profiles", r"D:\Documents"]
+                        } else {
+                            ["~/profiles", "~/workspace/profiles", "~/Documents"]
+                        })
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, path)| {
+                            action(("account-folder", i), path, false, c, move |s, w, c| {
+                                let e = s.account.as_mut().unwrap();
+                                let alias = e.fields[1].read(c).value();
+                                e.fields[2].update(c, |f, c| {
+                                    f.set_value(
+                                        format!("{path}{}{alias}", std::path::MAIN_SEPARATOR),
+                                        w,
+                                        c,
+                                    )
+                                });
+                                e.browse = false
+                            })
+                        }),
                     ),
                 )
             })
             .child(
-                txt(
+                controls::line(
                     editor.error.unwrap_or(note),
                     11.,
+                    FontWeight::NORMAL,
                     if editor.error.is_some() {
-                        0xffaaaa
+                        colors.missing.text
                     } else {
-                        0xa6dfc0
+                        colors.ok.text
                     },
                 )
-                .bg(rgba(0x64fa9b13))
+                .line_height(ui(15.))
+                .bg(if editor.error.is_some() {
+                    colors.missing.fill
+                } else {
+                    colors.ok.fill
+                })
                 .px(ui(10.))
                 .py(ui(7.))
                 .rounded(ui(6.)),
@@ -342,7 +393,11 @@ pub(super) fn render(settings: &Settings, c: &Context<Settings>) -> Option<AnyEl
                     ))
                     .child(muted(tr("ui.export_command_to_external_terminals")))
                     .child(spacer())
-                    .child(muted("~/.local/bin")),
+                    .child(muted(if cfg!(windows) {
+                        r"%LOCALAPPDATA%\OneRust\bin"
+                    } else {
+                        "~/.local/bin"
+                    })),
             )
             .child(
                 row()
@@ -368,6 +423,8 @@ pub(super) fn render(settings: &Settings, c: &Context<Settings>) -> Option<AnyEl
     )
 }
 pub(super) fn profiles(s: &Settings, c: &Context<Settings>) -> Div {
+    let colors = settings_colors(c);
+    let muted = |value: &str| muted(value).text_color(colors.muted);
     col()
         .gap(ui(5.))
         .w_full()
@@ -455,7 +512,12 @@ pub(super) fn profiles(s: &Settings, c: &Context<Settings>) -> Div {
             row()
                 .gap(ui(8.))
                 .pb(ui(7.))
-                .child(bold(p.display(), 12.))
+                .child(
+                    bold(p.display(), 12.)
+                        .text_color(colors.text)
+                        .min_w_0()
+                        .truncate(),
+                )
                 .child(muted(if confirm {
                     tr("ui.remove_profile")
                 } else if p.signed_in {

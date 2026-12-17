@@ -58,11 +58,21 @@ impl Preset {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PaintStyle {
+    brand: Hsla,
+    light: bool,
+    rain_level: u8,
+    lightning_level: u8,
+}
+
 /// The scene, and when its next frame is due.
 pub struct Backdrop {
     preset: Preset,
     /// Keep the current frame and ask for no other.
     eco: bool,
+    rain_level: u8,
+    lightning_level: u8,
     scene: Rc<RefCell<Scene>>,
     /// The wait for the next frame while one is pending, and when it ends.
     tick: Option<Task<()>>,
@@ -80,6 +90,8 @@ impl Backdrop {
         Self {
             preset,
             eco: false,
+            rain_level: 2,
+            lightning_level: 1,
             scene: Rc::default(),
             tick: None,
             due: None,
@@ -110,6 +122,12 @@ impl Backdrop {
 
     pub fn set_eco(&mut self, eco: bool) {
         self.eco = eco;
+    }
+
+    /// Update the appearance of the preview; nothing is persisted.
+    pub(super) fn configure(&mut self, rain_level: u8, lightning_level: u8) {
+        self.rain_level = rain_level.min(4);
+        self.lightning_level = lightning_level.min(4);
     }
 
     /// Move the scene forward by `seconds` without waiting for them, in frames
@@ -181,7 +199,12 @@ impl Backdrop {
         let scene = self.scene.clone();
         // A frozen scene keeps its frame, and so does one under reduced motion.
         let (preset, frozen) = (self.preset, self.eco || cx.reduce_motion());
-        let brand = cx.theme().primary;
+        let style = PaintStyle {
+            brand: cx.theme().primary,
+            light: !cx.theme().is_dark(),
+            rain_level: self.rain_level,
+            lightning_level: self.lightning_level,
+        };
         Some(
             div()
                 .id("backdrop")
@@ -198,7 +221,7 @@ impl Backdrop {
                             } else {
                                 scene.advance(now, preset, bounds, watched);
                             }
-                            scene.paint(preset, left, brand, bounds, window);
+                            scene.paint(preset, left, style, bounds, window);
                         },
                     )
                     // A canvas left to itself is as tall as its content, which
@@ -761,22 +784,32 @@ impl Scene {
         &self,
         preset: Preset,
         left: f32,
-        brand: Hsla,
+        style: PaintStyle,
         bounds: Bounds<Pixels>,
         window: &mut Window,
     ) {
         match preset {
             Preset::Off => {}
             Preset::Rainy => {
-                self.paint_haze(bounds, left, window);
-                self.paint_glass(bounds, window);
-                self.paint_rain(bounds, window);
-                if let Some(lightning) = &self.lightning {
-                    paint_lightning(bounds, lightning, window);
+                if !style.light {
+                    self.paint_haze(bounds, left, window);
+                }
+                if style.rain_level > 0 {
+                    let rain = ink(if style.light { 0x7c6858 } else { RAIN_INK });
+                    let glass = if style.light { rain } else { white() };
+                    let strength = [0., 0.62, 1.0, 1.22, 1.44][usize::from(style.rain_level)];
+                    self.paint_glass(bounds, glass, strength, window);
+                    self.paint_rain(bounds, rain, strength, window);
+                }
+                if style.lightning_level > 0
+                    && let Some(strike) = &self.lightning
+                {
+                    let strength = [0., 1.0, 1.18, 1.42, 1.70][usize::from(style.lightning_level)];
+                    paint_lightning(bounds, strike, strength, window);
                 }
             }
-            Preset::Fireflies => self.paint_flies(bounds, brand, window),
-            Preset::Starfall => self.paint_stars(bounds, brand, window),
+            Preset::Fireflies => self.paint_flies(bounds, style.brand, window),
+            Preset::Starfall => self.paint_stars(bounds, style.brand, window),
             Preset::Bokeh => self.paint_bokeh(bounds, left, window),
         }
     }
@@ -800,7 +833,7 @@ impl Scene {
         mound(window, centre, height - 8., high, 8., 0.0116, 0.0233);
     }
 
-    fn paint_glass(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+    fn paint_glass(&self, bounds: Bounds<Pixels>, ink: Hsla, strength: f32, window: &mut Window) {
         if self.glass.is_empty() {
             return;
         }
@@ -812,13 +845,13 @@ impl Scene {
                 window,
                 at(bounds, drop.x, drop.y),
                 1.,
-                white().opacity(0.12),
+                ink.opacity(0.12 * strength),
             );
         }
-        window.paint_path(finish(trails), white().opacity(0.045));
+        window.paint_path(finish(trails), ink.opacity(0.045 * strength));
     }
 
-    fn paint_rain(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+    fn paint_rain(&self, bounds: Bounds<Pixels>, rain: Hsla, strength: f32, window: &mut Window) {
         let frame = (self.t * Preset::Rainy.fps()).round() as u32;
         let fall = 1. / (1. + RAIN_LEAN * RAIN_LEAN).sqrt();
         const SEGMENTS: usize = 4;
@@ -854,15 +887,14 @@ impl Scene {
                     }
                 }
             }
-            let rain = ink(RAIN_INK);
             if any_dim {
-                window.paint_path(finish(dim), rain.opacity(depth.tail.0));
+                window.paint_path(finish(dim), rain.opacity(depth.tail.0 * strength));
             }
             if any_lit {
-                window.paint_path(finish(lit), rain.opacity(depth.tail.1));
+                window.paint_path(finish(lit), rain.opacity(depth.tail.1 * strength));
             }
             if any_heads {
-                window.paint_path(finish(heads), rain.opacity(depth.head));
+                window.paint_path(finish(heads), rain.opacity(depth.head * strength));
             }
         }
     }
@@ -1119,8 +1151,14 @@ fn mound(
     ));
 }
 
-fn paint_lightning(bounds: Bounds<Pixels>, lightning: &Lightning, window: &mut Window) {
-    let flash = strike_brightness(lightning.age) * (0.8 + 0.2 * (lightning.age * 95.).sin());
+fn paint_lightning(
+    bounds: Bounds<Pixels>,
+    lightning: &Lightning,
+    strength: f32,
+    window: &mut Window,
+) {
+    let flash =
+        strength * strike_brightness(lightning.age) * (0.8 + 0.2 * (lightning.age * 95.).sin());
     if flash < 0.02 {
         return;
     }
@@ -1129,7 +1167,10 @@ fn paint_lightning(bounds: Bounds<Pixels>, lightning: &Lightning, window: &mut W
     for (width, share, color) in [(16., 0.1, ink), (5., 0.4, ink), (1.8, 1., white())] {
         for line in std::iter::once(&lightning.bolt).chain(lightning.forks.iter()) {
             let points: Vec<Point<Pixels>> = line.iter().map(|(x, y)| at(bounds, *x, *y)).collect();
-            window.paint_path(polyline(&points, width), color.opacity(share * flash));
+            window.paint_path(
+                polyline(&points, width),
+                color.opacity((share * flash).min(1.)),
+            );
         }
     }
     // The whole window lights up with it.

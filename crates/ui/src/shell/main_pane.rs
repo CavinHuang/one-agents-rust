@@ -56,7 +56,24 @@ pub(super) fn render(s: &mut AppShell, w: &mut Window, c: &mut Ctx) -> AnyElemen
                 c,
             )
             .font_family(prefs::FONTS[s.prefs.font]);
-            if session.status == SessionStatus::Waiting {
+            if session.status == SessionStatus::Waiting && session.activity.phase == 4 {
+                terminal = terminal.child(
+                    row()
+                        .gap(px(10.))
+                        .child(bold(tr("extra.input"), 13.))
+                        .child(button(
+                            "continue-input",
+                            tr("ui.send_a_task"),
+                            false,
+                            c,
+                            |s, w, c| {
+                                if let Some(field) = &s.ui.terminal {
+                                    field.input.update(c, |f, c| f.focus(w, c))
+                                }
+                            },
+                        )),
+                );
+            } else if session.status == SessionStatus::Waiting {
                 terminal = terminal.child(
                     row()
                         .gap(px(10.))
@@ -80,75 +97,63 @@ pub(super) fn render(s: &mut AppShell, w: &mut Window, c: &mut Ctx) -> AnyElemen
                         })),
                 );
             }
-            let transcript = div()
-                .id("terminal")
-                .key_context("TerminalPreview")
-                .track_scroll(&s.ui.terminal_scroll)
-                .child(terminal_selection::tracker(c))
-                .capture_action(
-                    c.listener(|s, _: &gpui_kit::component::input::SelectAll, _, c| {
-                        s.ui.selection.clear();
-                        c.notify();
-                        c.propagate();
-                    }),
-                )
-                .capture_action(c.listener(|s, _: &gpui_kit::component::input::Copy, _, c| {
-                    if let Some(text) = s.ui.selection.text() {
-                        copy(text, c);
-                        c.stop_propagation()
-                    }
-                }))
-                .on_action(c.listener(|s, _: &shortcuts::CopyOrInterrupt, w, c| {
-                    let (p, i) = s.data.focused;
-                    let session = &mut s.data.projects[p].sessions[i];
-                    let Some(field) = &s.ui.terminal else { return };
-                    let selected = field.input.read(c).selected_value();
-                    if let Some(text) = s.ui.selection.text() {
-                        s.ui.selection.clear();
-                        copy(text, c)
-                    } else if !selected.is_empty() {
-                        copy(selected.to_string(), c)
-                    } else {
-                        session.draft.clear();
-                        session.attachments.pending.clear();
-                        session.activity.phase = 0;
-                        session.status = SessionStatus::Ready;
-                        field.input.update(c, |f, c| f.set_value("", w, c));
-                        s.notice(tr("ui.input_interrupted"), c)
-                    }
-                    c.notify()
-                }))
-                .on_action(c.listener(|s, _: &shortcuts::TerminalPaste, w, c| {
-                    if let Some(item) = c.read_from_clipboard()
-                        && !paste_special(s, &item, w, c)
-                        && let Some(text) = item.text()
-                    {
-                        s.insert_draft(&text, w, c)
-                    }
-                }))
-                .drag_over::<gpui_kit::ExternalPaths>(|v, _, _, _| {
-                    v.bg(gpui_kit::rgba(0x9a88ee28))
-                        .border_2()
-                        .border_color(gpui_kit::rgb(0xc6abff))
-                })
-                .on_drop(c.listener(|s, files: &gpui_kit::ExternalPaths, w, c| {
-                    let text = files
-                        .paths()
-                        .iter()
-                        .map(|p| p.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    s.drop_path(text, false, w, c);
-                }))
-                .test_support()
-                .size_full()
-                .overflow_y_scroll()
-                .on_click(c.listener(|s, _, w, c| {
-                    if let Some(f) = &s.ui.terminal {
-                        f.input.update(c, |i, c| i.focus(w, c))
-                    }
-                }))
-                .child(terminal);
+            let transcript =
+                div()
+                    .id("terminal")
+                    .key_context("TerminalPreview")
+                    .track_scroll(&s.ui.terminal_scroll)
+                    .child(terminal_selection::tracker(c))
+                    .capture_action(c.listener(
+                        |s, _: &gpui_kit::component::input::SelectAll, _, c| {
+                            s.ui.selection.clear();
+                            c.notify();
+                            c.propagate();
+                        },
+                    ))
+                    .capture_action(c.listener(|s, _: &gpui_kit::component::input::Copy, w, c| {
+                        if cfg!(windows) {
+                            copy_or_interrupt(s, w, c);
+                            c.stop_propagation();
+                        } else if let Some(text) = s.ui.selection.text() {
+                            copy(text, c);
+                            c.stop_propagation()
+                        }
+                    }))
+                    .capture_action(
+                        c.listener(|s, _: &gpui_kit::component::input::Paste, w, c| {
+                            if cfg!(windows) {
+                                paste(s, w, c);
+                                c.stop_propagation();
+                            }
+                        }),
+                    )
+                    .on_action(c.listener(|s, _: &shortcuts::CopyOrInterrupt, w, c| {
+                        copy_or_interrupt(s, w, c)
+                    }))
+                    .on_action(c.listener(|s, _: &shortcuts::TerminalPaste, w, c| paste(s, w, c)))
+                    .drag_over::<gpui_kit::ExternalPaths>(|v, _, _, _| {
+                        v.bg(gpui_kit::rgba(0x9a88ee28))
+                            .border_2()
+                            .border_color(gpui_kit::rgb(0xc6abff))
+                    })
+                    .on_drop(c.listener(|s, files: &gpui_kit::ExternalPaths, w, c| {
+                        let text = files
+                            .paths()
+                            .iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        s.drop_path(text, false, w, c);
+                    }))
+                    .test_support()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .on_click(c.listener(|s, _, w, c| {
+                        if let Some(f) = &s.ui.terminal {
+                            f.input.update(c, |i, c| i.focus(w, c))
+                        }
+                    }))
+                    .child(terminal);
             col()
                 .size_full()
                 .min_w_0()
@@ -178,8 +183,42 @@ pub(super) fn render(s: &mut AppShell, w: &mut Window, c: &mut Ctx) -> AnyElemen
         .child(content)
         .into_any_element()
 }
-// Both the native paste command and Ctrl+V arrive here. Leave ordinary
-// text to the input widget so its selection and undo history stay intact.
+fn copy_or_interrupt(s: &mut AppShell, w: &mut Window, c: &mut Ctx) {
+    let Some(field) = &s.ui.terminal else { return };
+    let selected = field.input.read(c).selected_value();
+    if let Some(text) = s.ui.selection.text() {
+        s.ui.selection.clear();
+        copy(text, c);
+    } else if !selected.is_empty() {
+        copy(selected.to_string(), c);
+        field.input.update(c, |f, c| {
+            let end = f.selected_range().end;
+            f.set_selected_range(end..end, c);
+        });
+    } else {
+        // An interrupt stops the simulated run, not editing.
+        let (p, i) = s.data.focused;
+        let session = &mut s.data.projects[p].sessions[i];
+        if session.status != SessionStatus::Running {
+            return;
+        }
+        session.activity.phase = 0;
+        session.status = SessionStatus::Ready;
+        field.input.update(c, |f, c| f.focus(w, c));
+        s.notice(tr("ui.input_interrupted"), c);
+    }
+    c.notify();
+}
+
+fn paste(s: &mut AppShell, w: &mut Window, c: &mut Ctx) {
+    if let Some(item) = c.read_from_clipboard()
+        && !paste_special(s, &item, w, c)
+        && let Some(text) = item.text()
+    {
+        s.insert_draft(&text, w, c)
+    }
+}
+
 fn paste_special(
     s: &mut AppShell,
     item: &gpui_kit::ClipboardItem,
@@ -307,6 +346,10 @@ fn submit(s: &mut AppShell, w: &mut Window, c: &mut Ctx) {
             (session.activity.context + text.chars().count().div_ceil(50).max(1)).min(100);
     }
     let fallback = agent && session.activity.context >= 98 && session.activity.snooze_until <= 100;
+    if session.status == SessionStatus::Waiting && session.activity.phase == 4 {
+        session.status = SessionStatus::Running;
+        session.activity.phase = 1;
+    }
     session.prompts.push(text);
     if let Some(bar) = s.ui.find.as_mut() {
         bar.invalidate()
@@ -756,7 +799,7 @@ fn matrix(s: &AppShell, width: f32, height: f32, c: &Ctx) -> AnyElement {
                 .border_t_1()
                 .border_color(rgba(0xffffff11))
                 .child(widgets::lamp(item.status, 6., c))
-                .child(muted(widgets::status_text(item.status)))
+                .child(muted(details::phase(item)))
                 .child(spacer())
                 .child(muted(tr("ui.open")));
             click(

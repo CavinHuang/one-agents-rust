@@ -20,6 +20,22 @@ pub(super) fn render(s: &AppShell, w: &Window, c: &Ctx) -> Option<AnyElement> {
             .overflow_hidden();
         let mut dim = false;
         body = match p {
+            Guide
+                if matches!(s.ui.stage, setup::Stage::Choose | setup::Stage::Ready(_))
+                    && s.ui.option != 2 =>
+            {
+                dim = true;
+                onboarding::render(s, c)
+            }
+            Companion(companion::Page::Menu) => companion::main_menu(
+                s,
+                body.left(px(9.))
+                    .top(ui(42.))
+                    .w(ui(335.))
+                    .p(ui(10.))
+                    .max_h(px(height - 66.)),
+                c,
+            ),
             Project => project(
                 s,
                 body.w(px(368.))
@@ -221,6 +237,11 @@ pub(super) fn render(s: &AppShell, w: &Window, c: &Ctx) -> Option<AnyElement> {
             .on_mouse_down(MouseButton::Right, c.listener(outside))
             .child(
                 body.id("workbench-panel")
+                    .when(
+                        matches!(p, Companion(companion::Page::Menu))
+                            || (dim && !matches!(p, Wheel(_) | ImagePreview(..) | Rename)),
+                        |el| el.overflow_y_scroll(),
+                    )
                     .test_support()
                     .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, c| c.stop_propagation()),
@@ -776,8 +797,9 @@ fn prompts(s: &AppShell, body: Div, c: &Ctx) -> Div {
                             .bg(rgba(0xffffff12)),
                     )
                     .child(spacer())
-                    .child(click(muted("↻"), "refresh-prompts", c, |s, _, _| {
-                        s.ui.expanded = None
+                    .child(click(muted("↻"), "refresh-prompts", c, |s, _, c| {
+                        s.ui.expanded = None;
+                        s.notice(tr("ui.sample_detection_refreshed"), c)
                     }))
                     .child(click(muted("✕"), "close-prompts", c, AppShell::dismiss)),
             )
@@ -841,14 +863,14 @@ fn prompts(s: &AppShell, body: Div, c: &Ctx) -> Div {
                                 false,
                                 c,
                                 move |s, w, c| {
-                                    let (p, j) = s.data.focused;
-                                    let session = &mut s.data.projects[p].sessions[j];
-                                    (session.draft, session.attachments.pending) =
-                                        session.attachments.sent.get(&i).cloned().unwrap_or_else(
-                                            || (session.prompts[i].clone(), Vec::new()),
-                                        );
-                                    s.ui.terminal = None;
-                                    s.dismiss(w, c)
+                                    if s.data.focused_session().is_some_and(|item| {
+                                        !item.draft.is_empty()
+                                            || !item.attachments.pending.is_empty()
+                                    }) {
+                                        s.show(Panel::ReplacePrompt(i), w, c)
+                                    } else {
+                                        s.reuse_prompt(i, false, w, c)
+                                    }
                                 },
                             ))
                             .child(button(
@@ -876,11 +898,13 @@ fn prompts(s: &AppShell, body: Div, c: &Ctx) -> Div {
                 tr("ui.expand_hover_to_reuse_or_copy")
             )))
             .child(spacer())
-            .child(muted("⌘D")),
+            .child(muted(shortcuts::HISTORY_KEY)),
     )
 }
 fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
     let title = match p {
+        Companion(page) => page.title(),
+        ReplacePrompt(_) => tr("companion.replace"),
         DiscardEdit(_) => tr("ui.discard_unsaved_changes"),
         Link => tr("ui.external_link"),
         Paste => tr("ui.paste_multiple_lines"),
@@ -910,6 +934,33 @@ fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
     };
     let body = body.child(header(title, c));
     match p {
+        ReplacePrompt(index) => body.child(
+            row()
+                .gap(ui(8.))
+                .justify_end()
+                .child(button(
+                    "reuse-cancel",
+                    tr("ui.cancel"),
+                    false,
+                    c,
+                    AppShell::cancel_panel,
+                ))
+                .child(button(
+                    "reuse-replace",
+                    tr("companion.overwrite"),
+                    false,
+                    c,
+                    move |s, w, c| s.reuse_prompt(index, false, w, c),
+                ))
+                .child(button(
+                    "reuse-append",
+                    tr("companion.append"),
+                    true,
+                    c,
+                    move |s, w, c| s.reuse_prompt(index, true, w, c),
+                )),
+        ),
+        Companion(page) => companion::render(page, s, body, c),
         Telemetry => details::metrics(s, body, c),
         HistoryList => details::history(s, body, c),
         Pricing => details::pricing(body, c),
@@ -1053,20 +1104,35 @@ fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
             .child(primary(tr("ui.paste"), c)),
         Shortcuts => body.children(
             [
-                ("⌘ K", tr("ui.commands")),
-                ("⌘ T", tr("ui.new_window")),
-                ("⌘ N", tr("ui.new_shell")),
-                ("⌘ O", tr("ui.project_files")),
-                ("⌘ D", tr("menu.history")),
-                ("⌘ ⇧ D", tr("ui.dashboard")),
-                ("⌘ ⇧ M", tr("ui.mission_control")),
-                ("⌘ ↑ / ↓", tr("ui.switch_session")),
-                ("⌘ [", tr("menu.previous_session")),
-                ("⌘ W / ⇧⌘ T", tr("ui.close_restore")),
-                ("⌘ F", tr("menu.find")),
-                ("⌘ + / − / 0", tr("ui.terminal_zoom")),
-                ("⌘ ,", tr("ui.settings")),
+                (palette::PALETTE_KEY, tr("ui.commands")),
+                (shortcuts::WINDOW_KEY, tr("ui.new_window")),
+                (shortcuts::SHELL_KEY, tr("ui.new_shell")),
+                (shortcuts::FILES_KEY, tr("ui.project_files")),
+                (shortcuts::HISTORY_KEY, tr("menu.history")),
+                (shortcuts::DASHBOARD_KEY, tr("ui.dashboard")),
+                (shortcuts::OVERVIEW_KEY, tr("ui.mission_control")),
+                (
+                    shortcuts::key("⌘ ↑ / ↓", "Ctrl+↑ / ↓"),
+                    tr("ui.switch_session"),
+                ),
+                (shortcuts::PREVIOUS_KEY, tr("menu.previous_session")),
+                (
+                    shortcuts::key("⌘ W / ⇧⌘ T", "Ctrl+W / Ctrl+Shift+T"),
+                    tr("ui.close_restore"),
+                ),
+                (shortcuts::FIND_KEY, tr("menu.find")),
+                (
+                    shortcuts::key("⌘ + / − / 0", "Ctrl++ / − / 0"),
+                    tr("ui.terminal_zoom"),
+                ),
+                (shortcuts::SETTINGS_KEY, tr("ui.settings")),
             ]
+            .into_iter()
+            .chain([
+                (shortcuts::SIDEBAR_KEY, tr("ui.toggle_sidebar")),
+                (shortcuts::key("⌘Q", "Ctrl+Q"), tr("ui.quit_onerust")),
+            ])
+            .chain(cfg!(windows).then_some(("Ctrl+Shift+R", tr("ui.rename_session"))))
             .map(|(key, text)| {
                 row()
                     .child(muted(text))
@@ -1119,188 +1185,7 @@ fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
                     s.confirm(w, c)
                 },
             )),
-        Guide if s.ui.option == 0 => body
-            .when(matches!(s.ui.stage, setup::Stage::Ready(_)), |el| {
-                el.child(txt(tr("guide.ready"), 12., 0x87e7ba))
-            })
-            .child(
-                row()
-                    .child(muted(tr("guide.tools_step")))
-                    .child(spacer())
-                    .child(button(
-                        "guide-rescan",
-                        tr("ui.rescan_connections"),
-                        false,
-                        c,
-                        |s, _, c| s.notice(tr("ui.sample_detection_refreshed"), c),
-                    )),
-            )
-            .children(
-                s.data
-                    .agents
-                    .iter()
-                    .enumerate()
-                    .take(placeholder::SHELL)
-                    .map(|(i, a)| {
-                        let installed = s.ui.installed[i];
-                        row()
-                            .gap(ui(10.))
-                            .child(widgets::agent_mark(a, 18.))
-                            .child(bold(&a.name, 13.))
-                            .when(installed, |v| {
-                                v.child(muted(match placeholder::detections().get(i) {
-                                    Some(placeholder::Detection::Installed { version, .. }) => {
-                                        *version
-                                    }
-                                    _ => "preview",
-                                }))
-                            })
-                            .child(spacer())
-                            .when(installed, |el| {
-                                el.child(button(
-                                    ("guide-status", i),
-                                    if s.ui.synced[i] {
-                                        tr("settings.agents_synced")
-                                    } else {
-                                        tr("guide.unlinked")
-                                    },
-                                    false,
-                                    c,
-                                    move |s, _, _| s.ui.stage = setup::Stage::Status(i),
-                                ))
-                            })
-                            .child(button(
-                                ("install", i),
-                                if installed {
-                                    tr("ui.ready")
-                                } else {
-                                    tr("ui.simulate_install")
-                                },
-                                s.ui.agent == i && installed,
-                                c,
-                                move |s, _, _| {
-                                    if installed {
-                                        s.ui.agent = i;
-                                        s.ui.stage = setup::Stage::Choose;
-                                    } else {
-                                        s.ui.stage = setup::Stage::Confirm(i)
-                                    }
-                                },
-                            ))
-                    }),
-            )
-            .child(primary(
-                format!("{}  ·  {}", tr("ui.next"), s.data.agents[s.ui.agent].name),
-                c,
-            ))
-            .child(
-                row()
-                    .flex_wrap()
-                    .gap(ui(5.))
-                    .child(button(
-                        "guide-shell",
-                        tr("guide.shell"),
-                        false,
-                        c,
-                        |s, w, c| {
-                            s.ui.agent = placeholder::SHELL;
-                            s.confirm(w, c)
-                        },
-                    ))
-                    .child(spacer())
-                    .child(button(
-                        "skip-guide",
-                        tr("guide.skip"),
-                        false,
-                        c,
-                        AppShell::dismiss,
-                    )),
-            ),
-        Guide => {
-            let path = s.ui.field.as_ref().map(|f| f.text(c)).unwrap_or_default();
-            let path = path.trim().trim_end_matches('/');
-            let leaf = path.rsplit('/').next().unwrap_or_default();
-            let risky = matches!(path, "" | "~" | "~/Desktop" | "/Users" | "/home")
-                || path.ends_with("/Desktop")
-                || (path.starts_with("/Users/") && path.matches('/').count() == 2);
-            body.child(muted(tr("guide.workspace_step")))
-                .child(
-                    col()
-                        .gap(ui(6.))
-                        .child(muted(tr("guide.folder")))
-                        .child(input(s))
-                        .drag_over::<gpui_kit::ExternalPaths>(|v, _, _, _| {
-                            v.bg(gpui_kit::rgba(0x9a88ee28))
-                                .border_2()
-                                .border_color(gpui_kit::rgb(0xc6abff))
-                        })
-                        .on_drop(c.listener(|s, paths: &gpui_kit::ExternalPaths, w, c| {
-                            if let Some(path) = paths.paths().first() {
-                                s.guide_path(path.display().to_string(), w, c)
-                            }
-                        }))
-                        .when(risky, |el| el.child(txt(tr("guide.risky"), 11.5, 0xffca81))),
-                )
-                .when(!s.data.projects.is_empty(), |el| {
-                    el.child(
-                        col()
-                            .gap(ui(5.))
-                            .child(muted(tr("ui.recent_projects")))
-                            .child(
-                                col()
-                                    .id("guide-recent-list")
-                                    .overflow_y_scroll()
-                                    .max_h(ui(68.))
-                                    .gap(ui(4.))
-                                    .children(s.data.projects.iter().enumerate().map(|(i, p)| {
-                                        let value = p.path.clone();
-                                        click(
-                                            row()
-                                                .flex_shrink_0()
-                                                .rounded(ui(5.))
-                                                .px(ui(8.))
-                                                .h(ui(28.))
-                                                .bg(rgba(0xffffff0a))
-                                                .child(txt(&p.path, 12., 0xcab0fc).truncate()),
-                                            ("guide-path", i),
-                                            c,
-                                            move |s, w, c| s.guide_path(value.clone(), w, c),
-                                        )
-                                    })),
-                            ),
-                    )
-                })
-                .child(
-                    col()
-                        .gap(ui(7.))
-                        .child(muted(tr("ui.launch_with")))
-                        .child(agents(s, c)),
-                )
-                .child(primary(
-                    format!(
-                        "{}  ·  {}  →  {}",
-                        tr("ui.create_and_launch"),
-                        s.data.agents[s.ui.agent].name,
-                        leaf.chars().take(20).collect::<String>()
-                    ),
-                    c,
-                ))
-                .child(
-                    row()
-                        .child(button("guide-back", tr("ui.back"), false, c, |s, w, c| {
-                            s.ui.option = 0;
-                            s.focus.focus(w, c)
-                        }))
-                        .child(spacer())
-                        .child(button(
-                            "skip",
-                            tr("ui.return_to_workspace"),
-                            false,
-                            c,
-                            AppShell::dismiss,
-                        )),
-                )
-        }
+        Guide => onboarding::render(s, c),
         Timeline => continuation::timeline(s, body, c),
         Recent => body
             .children(super::windows::list(c))

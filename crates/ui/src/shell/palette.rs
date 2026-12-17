@@ -25,7 +25,7 @@ use crate::{placeholder::SHELL, theme::shell_colors};
 pub const WIDTH: f32 = 596.;
 pub const TOP: f32 = 82.5;
 /// The key that opens the palette, as its footer shows it.
-pub const PALETTE_KEY: &str = "\u{2318}K";
+pub const PALETTE_KEY: &str = shortcuts::key("⌘K", "Ctrl+K");
 
 /// The most the list is tall before it scrolls.
 const LIST_MAX_HEIGHT: f32 = 369.;
@@ -259,23 +259,51 @@ pub fn commands(shell: &AppShell) -> Vec<Command> {
         (
             CommandId::Files,
             tr("ui.project_files_and_changes"),
-            Some("⌘O"),
+            Some(shortcuts::FILES_KEY),
         ),
         (CommandId::Recent, tr("ui.recent_projects"), None),
-        (CommandId::History, tr("menu.history"), Some("⌘D")),
-        (CommandId::Previous, tr("ui.previous_session"), Some("⌘[")),
-        (CommandId::Find, tr("ui.find_in_terminal"), Some("⌘F")),
+        (
+            CommandId::History,
+            tr("menu.history"),
+            Some(shortcuts::HISTORY_KEY),
+        ),
+        (
+            CommandId::Previous,
+            tr("ui.previous_session"),
+            Some(shortcuts::PREVIOUS_KEY),
+        ),
+        (
+            CommandId::Find,
+            tr("ui.find_in_terminal"),
+            Some(shortcuts::FIND_KEY),
+        ),
         (CommandId::Fork, tr("ui.fork_session"), None),
         (CommandId::Review, tr("menu.independent_review"), None),
         (
             CommandId::Restore,
             tr("ui.restore_closed_session"),
-            Some("⇧⌘T"),
+            Some(shortcuts::RESTORE_KEY),
         ),
-        (CommandId::Zoom(1), tr("menu.zoom_in"), Some("⌘+")),
-        (CommandId::Zoom(-1), tr("menu.zoom_out"), Some("⌘−")),
-        (CommandId::Zoom(0), tr("ui.reset_zoom"), Some("⌘0")),
-        (CommandId::NewWindow, tr("ui.new_window"), Some("⌘T")),
+        (
+            CommandId::Zoom(1),
+            tr("menu.zoom_in"),
+            Some(shortcuts::ZOOM_IN_KEY),
+        ),
+        (
+            CommandId::Zoom(-1),
+            tr("menu.zoom_out"),
+            Some(shortcuts::ZOOM_OUT_KEY),
+        ),
+        (
+            CommandId::Zoom(0),
+            tr("ui.reset_zoom"),
+            Some(shortcuts::ZOOM_RESET_KEY),
+        ),
+        (
+            CommandId::NewWindow,
+            tr("ui.new_window"),
+            Some(shortcuts::WINDOW_KEY),
+        ),
     ] {
         let (description, icon) = match id {
             CommandId::NewWindow => (tr("ui.open_a_separate_workspace"), IconName::Layers),

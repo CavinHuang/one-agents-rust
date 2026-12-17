@@ -117,6 +117,21 @@ fn about_window_copies_version_and_reopens(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(about, "escape");
     cx.update(|c| assert_eq!(c.windows().len(), 1));
     let reopened = open(cx);
-    cx.simulate_keystrokes(reopened, "cmd-w");
+    if cfg!(windows) {
+        cx.update_window(reopened, |_, w, c| {
+            w.render_frame(c);
+            assert!(w.find("about-close").visible());
+            c.write_to_clipboard(gpui_kit::ClipboardItem::new_string("".into()));
+        })
+        .unwrap();
+        cx.simulate_keystrokes(reopened, "ctrl-c");
+        cx.update(|c| {
+            assert_eq!(
+                c.read_from_clipboard().unwrap().text().unwrap(),
+                format!("OneRust {VERSION}")
+            )
+        });
+    }
+    cx.simulate_keystrokes(reopened, if cfg!(windows) { "ctrl-w" } else { "cmd-w" });
     cx.update(|c| assert_eq!(c.windows().len(), 1));
 }

@@ -471,7 +471,7 @@ pub(super) fn updates(s: &AppShell, body: Div, c: &Ctx) -> Div {
                 s.toggle_settings(w, c);
                 s.ui.return_to_update = true;
                 if let Some(view) = s.settings() {
-                    view.update(c, |v, c| v.show(settings::Tab::General, c))
+                    view.update(c, |v, c| v.show(settings::Tab::Proxy, c))
                 }
             },
         ))
@@ -488,7 +488,7 @@ pub(super) fn blocked(s: &AppShell, body: Div, c: &Ctx) -> Div {
             |s, w, c| {
                 s.toggle_settings(w, c);
                 if let Some(view) = s.settings() {
-                    view.update(c, |v, c| v.show(settings::Tab::General, c))
+                    view.update(c, |v, c| v.show(settings::Tab::System, c))
                 }
             },
         ))
@@ -516,7 +516,14 @@ pub(super) fn samples(_s: &AppShell, body: Div, c: &Ctx) -> Div {
         .child(
             row().gap(ui(5.)).flex_wrap().children(
                 [
-                    "Finder", "Mail", "WeChat", "Feishu", "Photos", "Notes", "DingTalk", "Messages",
+                    (if cfg!(windows) { "Explorer" } else { "Finder" }),
+                    "Mail",
+                    "WeChat",
+                    "Feishu",
+                    "Photos",
+                    "Notes",
+                    "DingTalk",
+                    "Messages",
                 ]
                 .into_iter()
                 .enumerate()

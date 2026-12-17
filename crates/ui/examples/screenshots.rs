@@ -414,13 +414,31 @@ fn main() {
             dir,
             &format!("settings-general-end-{locale}"),
         );
+        for (pane, name) in [
+            (Tab::Proxy, "proxy"),
+            (Tab::System, "system"),
+            (Tab::Plugins, "plugins"),
+        ] {
+            click(&mut cx, window, tab(pane));
+            shot(&mut cx, window, dir, &format!("settings-{name}-{locale}"));
+        }
         click(&mut cx, window, tab(Tab::Agents));
         shot(&mut cx, window, dir, &format!("settings-agents-{locale}"));
         click(&mut cx, window, "settings-agents-connect");
+        shot(&mut cx, window, dir, &format!("guide-theme-{locale}"));
+        click(&mut cx, window, "guide-theme-next");
         shot(&mut cx, window, dir, &format!("guide-{locale}"));
         click(&mut cx, window, "panel-confirm");
         shot(&mut cx, window, dir, &format!("guide-next-{locale}"));
-        press(&mut cx, window, "cmd-a");
+        press(
+            &mut cx,
+            window,
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+        );
         type_text(&mut cx, window, "~/Desktop");
         shot(&mut cx, window, dir, &format!("guide-warning-{locale}"));
         click(
@@ -451,12 +469,12 @@ fn main() {
 
         for (tab_name, button, name) in [
             (
-                Tab::General,
+                Tab::System,
                 ElementId::from("settings-permissions-details"),
                 "extra-permissions",
             ),
             (
-                Tab::General,
+                Tab::System,
                 ElementId::from("settings-diagnostics"),
                 "extra-diagnostics",
             ),
@@ -475,9 +493,6 @@ fn main() {
             let (window, _) = open(&mut cx, MINIMUM, Snapshot::sample());
             press(&mut cx, window, "cmd-,");
             click(&mut cx, window, tab(tab_name));
-            if tab_name == Tab::General {
-                scroll(&mut cx, window)
-            }
             click(&mut cx, window, button);
             if name == "extra-permissions" {
                 scroll(&mut cx, window);
@@ -850,12 +865,9 @@ fn states(dir: &Path, locale: &str) {
     let settings = |c: &mut HeadlessAppContext, t| {
         press(c, win, "cmd-,");
         click(c, win, tab(t));
-        if t == Tab::General {
-            scroll(c, win)
-        }
     };
     let scenarios = |c: &mut HeadlessAppContext| {
-        settings(c, Tab::General);
+        settings(c, Tab::System);
         tap(c, "settings-diagnostics");
         tap(c, "samples")
     };
@@ -899,8 +911,9 @@ fn states(dir: &Path, locale: &str) {
     tap(&mut cx, "auth-deny");
     tap(&mut cx, "settings-feedback");
     snap(&mut cx, "auth");
+    press(&mut cx, win, "escape"); // Cancel the authorization preview.
     press(&mut cx, win, "escape");
-    settings(&mut cx, Tab::General);
+    settings(&mut cx, Tab::System);
     tap(&mut cx, "settings-permissions-details");
     scroll(&mut cx, win);
     click(&mut cx, win, id("permission-state", 1));

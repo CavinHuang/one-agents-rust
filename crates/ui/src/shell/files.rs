@@ -90,6 +90,7 @@ pub(super) struct Files {
     hidden: bool,
     folded: bool,
     collapsed: bool,
+    drawer_open: bool,
     selected: Option<usize>,
     zoom: i32,
     raw: bool,
@@ -107,6 +108,7 @@ impl Files {
         self.outline = false;
         self.reading = false;
         self.selected = id;
+        self.drawer_open = false;
         self.zoom = 0;
         self.editing = false;
         self.search = None;
@@ -114,7 +116,13 @@ impl Files {
         self.line = None;
     }
 }
-pub(super) fn render(s: &AppShell, _: &mut Window, c: &mut Ctx) -> AnyElement {
+pub(super) fn render(s: &AppShell, w: &mut Window, c: &mut Ctx) -> AnyElement {
+    // At maximum sidebar width the old fixed tree left 148px for the document.
+    // Use a temporary drawer instead, without changing the user's wide layout.
+    let available = w.bounds().size.width.as_f32() - s.sidebar_width(w);
+    let scale = s.prefs.scale.factor();
+    let tree_width = 252. * scale.max(1.);
+    let compact = available < tree_width + 310. * scale;
     let f = &s.ui.files;
     let Some(project) = s.data.focused_project() else {
         return div().into_any_element();
@@ -123,7 +131,7 @@ pub(super) fn render(s: &AppShell, _: &mut Window, c: &mut Ctx) -> AnyElement {
     let changed = doc != README;
     let sample = f.sample || changed || s.ui.editors.contains_key(&project.path);
     let side = col()
-        .w(px(252.))
+        .w(px(tree_width))
         .flex_shrink_0()
         .h_full()
         .border_r_1()
@@ -131,14 +139,20 @@ pub(super) fn render(s: &AppShell, _: &mut Window, c: &mut Ctx) -> AnyElement {
         .child(
             toolbar()
                 .gap(ui(4.))
-                .child(button("files-tab", "Files", !f.changes, c, |s, _, _| {
-                    let f = &mut s.ui.files;
-                    f.changes = false;
-                    f.select(None)
-                }))
+                .child(button(
+                    "files-tab",
+                    tr("companion.files"),
+                    !f.changes,
+                    c,
+                    |s, _, _| {
+                        let f = &mut s.ui.files;
+                        f.changes = false;
+                        f.select(None)
+                    },
+                ))
                 .child(button(
                     "changes-tab",
-                    format!("Changes   {}", usize::from(changed)),
+                    format!("{}   {}", tr("companion.changes"), usize::from(changed)),
                     f.changes,
                     c,
                     |s, _, _| {
@@ -284,16 +298,41 @@ pub(super) fn render(s: &AppShell, _: &mut Window, c: &mut Ctx) -> AnyElement {
                 txt("◫", 17., 0xced0de).px(ui(8.)),
                 "toggle-tree",
                 c,
-                |s, _, _| s.ui.files.collapsed = !s.ui.files.collapsed,
+                move |s, _, _| {
+                    let files = &mut s.ui.files;
+                    if compact {
+                        files.drawer_open = !files.drawer_open;
+                    } else {
+                        files.collapsed = !files.collapsed;
+                    }
+                },
             ))
+            .when(
+                !f.editing && s.ui.editors.contains_key(&project.path),
+                |v| {
+                    v.child(button(
+                        "resume-draft",
+                        tr("companion.restore"),
+                        true,
+                        c,
+                        |s, w, c| {
+                            if let Some(p) = s.data.focused_project()
+                                && let Some(draft) = s.ui.editors.get(&p.path)
+                            {
+                                draft.input.update(c, |field, c| field.focus(w, c));
+                                s.ui.files.changes = false;
+                                s.ui.files.select(Some(0));
+                                s.ui.files.editing = true;
+                            }
+                        },
+                    ))
+                },
+            )
             .when_some(f.selected, |el, i| {
-                el.child(bold(FILES[i].0, 13.)).child(button(
-                    "file-info",
-                    "•••",
-                    false,
-                    c,
-                    |s, w, c| s.show(Panel::FileInfo, w, c),
-                ))
+                el.child(bold(FILES[i].0, 13.).min_w_0().truncate())
+                    .child(button("file-info", "•••", false, c, |s, w, c| {
+                        s.show(Panel::FileInfo, w, c)
+                    }))
             })
             .when(f.editing, |v| {
                 v.when_some(s.ui.editors.get(&project.path), |v, draft| {
@@ -332,24 +371,51 @@ pub(super) fn render(s: &AppShell, _: &mut Window, c: &mut Ctx) -> AnyElement {
                         txt(tr("ui.load_sample_files"), 11., 0xb29cd5),
                         "sample-files",
                         c,
-                        |s, _, _| {
+                        move |s, _, _| {
                             let f = &mut s.ui.files;
                             f.sample = true;
                             f.folded = false;
                             f.changes = false;
                             f.collapsed = false;
+                            f.drawer_open = compact;
                         },
                     ))
                 }),
         );
     }
-    row()
-        .id("files-view")
-        .test_support()
-        .size_full()
-        .when(!f.collapsed, |el| el.child(side))
-        .child(right)
-        .into_any_element()
+    let view = row().relative().id("files-view").test_support().size_full();
+    if compact {
+        view.child(right)
+            .when(f.drawer_open, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(0x00000044))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            c.listener(|s, _, _, c| {
+                                s.ui.files.drawer_open = false;
+                                c.stop_propagation();
+                                c.notify();
+                            }),
+                        ),
+                )
+                .child(
+                    side.absolute()
+                        .top_0()
+                        .left_0()
+                        .bg(c.theme().sidebar)
+                        .shadow_lg()
+                        .occlude(),
+                )
+            })
+            .into_any_element()
+    } else {
+        view.when(!f.collapsed, |el| el.child(side))
+            .child(right)
+            .into_any_element()
+    }
 }
 fn toolbar() -> Div {
     row()
@@ -929,7 +995,12 @@ fn insert(s: &mut AppShell, value: &str, c: &mut Ctx) {
 }
 pub(super) fn menu(s: &AppShell, body: Div, index: usize, width: f32, height: f32, c: &Ctx) -> Div {
     let path = FILES[index].0;
-    let absolute = format!("{}/{path}", s.data.focused_project().unwrap().path);
+    let root = &s.data.focused_project().unwrap().path;
+    let absolute = if root.contains('\\') {
+        format!(r"{root}\{}", path.replace('/', r"\"))
+    } else {
+        format!("{root}/{path}")
+    };
     let (x, y) = s.ui.anchor;
     let scale = s.prefs.scale.factor();
     body.left(px(x.min(width - 230. * scale)))
@@ -997,16 +1068,20 @@ pub(super) fn info(s: &AppShell, body: Div, c: &Ctx) -> Div {
     body.child(bold(name, 14.))
         .child(
             row().flex_wrap().gap(ui(8.)).children(
-                ["Finder", tr("extra.defaultapp"), tr("extra.browser")]
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(k, _)| *k != 2 || i == 4)
-                    .map(|(k, label)| {
-                        button(("external", k), label, false, c, move |s, w, c| {
-                            s.dismiss(w, c);
-                            s.notice(format!("{}  ·  {name}  ·  {label}", tr("ui.sample")), c)
-                        })
-                    }),
+                [
+                    if cfg!(windows) { "Explorer" } else { "Finder" },
+                    tr("extra.defaultapp"),
+                    tr("extra.browser"),
+                ]
+                .into_iter()
+                .enumerate()
+                .filter(|(k, _)| *k != 2 || i == 4)
+                .map(|(k, label)| {
+                    button(("external", k), label, false, c, move |s, w, c| {
+                        s.dismiss(w, c);
+                        s.notice(format!("{}  ·  {name}  ·  {label}", tr("ui.sample")), c)
+                    })
+                }),
             ),
         )
         .when(i == 0 && !f.changes && f.issue == 0, |el| {

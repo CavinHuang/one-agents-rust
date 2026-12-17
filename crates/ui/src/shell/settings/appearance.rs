@@ -10,18 +10,15 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-use super::{SECTION_GAP, Settings, controls};
+use super::{SECTION_GAP, Settings, controls, local};
 use crate::{
     shell::{
         backdrop::Preset,
-        prefs::Scale,
+        prefs::{FIRST_LIGHT, FONTS, Scale, THEMES, apply_theme},
         widgets::{icon, label},
     },
     theme::settings_colors,
 };
-
-/// The dark themes there are, by name.
-use crate::shell::prefs::{FONTS, THEMES, apply_theme};
 
 /// A card of a theme, and the room between two.
 const THEME_CARD: f32 = 138.;
@@ -90,32 +87,62 @@ pub(super) fn render(settings: &Settings, cx: &mut Context<Settings>) -> Div {
         .gap(ui(SECTION_GAP))
         .child(themes(settings, cx))
         .child(controls::lower(scenes(settings, cx)))
+        .child(controls::lower(previews(settings, cx)))
         .child(controls::lower(font(settings, cx)))
 }
 
 /// The themes, each on a card with a little picture of it and its name. The
 /// chosen one has the brighter frame and a check mark.
 fn themes(settings: &Settings, cx: &mut Context<Settings>) -> Div {
+    let prefs = settings.prefs();
+    let light = prefs.theme >= FIRST_LIGHT;
+    let modes = super::theme_modes();
+    let selector = div()
+        .flex()
+        .gap(ui(5.))
+        .children(modes.into_iter().enumerate().map(|(i, (mode, name))| {
+            let selected = prefs.theme_mode == mode;
+            let chip = controls::choice(
+                controls::numbered("settings-mode", i),
+                name,
+                selected,
+                27.,
+                10.,
+                12.,
+                cx,
+            );
+            controls::action(
+                controls::segment_border(chip, selected, cx),
+                cx.listener(move |s, _, w, c| {
+                    use gpui_kit::WindowAppearance::{Light, VibrantLight};
+                    s.update(
+                        |p| {
+                            p.select_theme_mode(
+                                mode,
+                                matches!(w.appearance(), Light | VibrantLight),
+                            )
+                        },
+                        c,
+                    );
+                }),
+            )
+        }));
     let cards = div().flex().flex_wrap().gap(ui(THEME_GAP)).children(
         THEMES
             .iter()
             .enumerate()
-            .map(|(index, name)| theme_card(index, name.0, index == settings.prefs().theme, cx)),
+            .filter(|(index, _)| (*index >= FIRST_LIGHT) == light)
+            .map(|(index, name)| theme_card(index, name.0, index == prefs.theme, cx)),
     );
     controls::section(
         controls::Form {
-            head: controls::Head::Line,
+            head: controls::Head::WithControl,
             width: None,
             after: 11.,
             bottom: controls::UNDER,
         },
-        controls::title_label(&t!("settings.themes"), cx).into_any_element(),
-        Some(
-            crate::shell::workbench::muted(crate::shell::workbench::tr(
-                "ui.hover_to_preview_click_to_apply",
-            ))
-            .into_any_element(),
-        ),
+        controls::title_label(&t!("ui.themes"), cx).into_any_element(),
+        Some(selector.into_any_element()),
         cards.into_any_element(),
         cx,
     )
@@ -158,7 +185,11 @@ fn theme_card(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(label(name, 12., FontWeight::MEDIUM, colors.label))
+                .child(
+                    label(name, 12., FontWeight::MEDIUM, colors.label)
+                        .min_w_0()
+                        .truncate(),
+                )
                 .when(chosen, |row| {
                     row.child(icon(IconName::Check, 12., colors.muted))
                 }),
@@ -200,7 +231,11 @@ fn picture(index: usize, cx: &App) -> Div {
         .rounded(ui(3.))
         .border_1()
         .border_color(white().opacity(0.06))
-        .bg(gpui_kit::rgb(THEMES[index].1 + 0x040404))
+        .bg(gpui_kit::rgb(if index >= FIRST_LIGHT {
+            THEMES[index].1 - 0x040404
+        } else {
+            THEMES[index].1 + 0x040404
+        }))
         .flex()
         .flex_col()
         .child(
@@ -471,6 +506,143 @@ fn scene_tile(
         })
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| this.choose_scene(preset, cx)))
+}
+
+/// Explicit previews: no background renderer, OS display or real terminal
+/// is needed to exercise the setting, reset it, and see the sample update.
+fn previews(settings: &Settings, cx: &mut Context<Settings>) -> Div {
+    let p = settings.prefs().preview;
+    let colors = settings_colors(cx);
+    let level = |id: &'static str, name: &str, current: u8, set: fn(&mut super::Preview, u8)| {
+        let steps = div().flex().gap(ui(4.)).children((0..=4u8).map(|n| {
+            let active = n == current;
+            let chip = controls::choice(
+                controls::numbered(id, n as usize),
+                &format!("{}%", n * 25),
+                active,
+                25.,
+                8.,
+                11.,
+                cx,
+            );
+            controls::action(
+                controls::segment_border(chip, active, cx),
+                cx.listener(move |s, _, _, c| {
+                    s.update(|prefs| set(&mut prefs.preview, n), c);
+                }),
+            )
+        }));
+        div()
+            .flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .py(ui(9.))
+            .child(controls::line(name, 12.5, FontWeight::MEDIUM, colors.text))
+            .child(steps)
+    };
+    let toggle = |id: &'static str, name: &str, active: bool, flip: fn(&mut super::Preview)| {
+        let switch = controls::switch_on(id, name, active, false, cx);
+        div()
+            .flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .py(ui(11.))
+            .child(controls::line(name, 12.5, FontWeight::MEDIUM, colors.text))
+            .when(id == "settings-ansi", |r| {
+                r.child(
+                    div().flex().gap(ui(6.)).children(
+                        [
+                            colors.ok.text,
+                            colors.accent_text,
+                            colors.info.text,
+                            colors.muted,
+                        ]
+                        .map(|tone| {
+                            div().size(ui(12.)).rounded(ui(3.)).bg(if active {
+                                tone
+                            } else {
+                                colors.faint
+                            })
+                        }),
+                    ),
+                )
+            })
+            .child(controls::action(
+                switch,
+                cx.listener(move |s, _, _, c| s.update(|prefs| flip(&mut prefs.preview), c)),
+            ))
+    };
+    let body = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .when(settings.prefs().scene == Preset::Rainy, |v| {
+            v.child(level(
+                "settings-rain",
+                local(["雨量", "Rain", "雨量", "雨量", "강우량", "Lluvia"]),
+                p.rain,
+                |s, n| s.rain = n,
+            ))
+            .child(controls::rule(cx))
+            .child(level(
+                "settings-lightning",
+                local([
+                    "闪电强度",
+                    "Lightning",
+                    "閃電強度",
+                    "稲妻",
+                    "번개",
+                    "Relámpagos",
+                ]),
+                p.lightning,
+                |s, n| s.lightning = n,
+            ))
+            .child(controls::rule(cx))
+        })
+        .child(toggle(
+            "settings-ansi",
+            local([
+                "ANSI 颜色",
+                "ANSI colors",
+                "ANSI 色彩",
+                "ANSI カラー",
+                "ANSI 색상",
+                "Colores ANSI",
+            ]),
+            p.ansi,
+            |s| s.ansi = !s.ansi,
+        ))
+        .child(controls::rule(cx))
+        .child(toggle(
+            "settings-per-screen",
+            local([
+                "按屏幕设置外观",
+                "Per-display appearance",
+                "依螢幕設定外觀",
+                "画面別の外観",
+                "화면별 모양",
+                "Apariencia por monitor",
+            ]),
+            p.per_screen,
+            |s| s.per_screen = !s.per_screen,
+        ));
+    controls::section(
+        controls::Form {
+            head: controls::Head::Line,
+            width: None,
+            after: 3.,
+            bottom: 6.,
+        },
+        controls::title_label(&t!("settings.tab.appearance"), cx).into_any_element(),
+        Some(
+            controls::line(&t!("ui.preview"), 11., FontWeight::MEDIUM, colors.muted)
+                .into_any_element(),
+        ),
+        body.into_any_element(),
+        cx,
+    )
 }
 
 /// The terminal's font and its size, and the steps the interface can be

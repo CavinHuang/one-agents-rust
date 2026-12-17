@@ -33,7 +33,7 @@ pub(super) fn open(parent: &Window, c: &mut App) {
         titlebar: Some(TitlebarOptions {
             title: None,
             appears_transparent: true,
-            traffic_light_position: Some(point(px(14.), px(12.))),
+            traffic_light_position: cfg!(target_os = "macos").then(|| point(px(14.), px(12.))),
         }),
         ..Default::default()
     };
@@ -418,9 +418,10 @@ impl Render for About {
             }))
             .on_key_down(c.listener(|s, e: &KeyDownEvent, w, c| {
                 let key = &e.keystroke;
-                if key.key == "escape" || (key.modifiers.platform && key.key == "w") {
+                let primary = key.modifiers.platform || (cfg!(windows) && key.modifiers.control);
+                if key.key == "escape" || (primary && key.key == "w") {
                     w.remove_window()
-                } else if key.modifiers.platform && key.key == "c" {
+                } else if primary && key.key == "c" {
                     s.copy(c)
                 }
             }))
@@ -432,7 +433,11 @@ impl Render for About {
             .child(
                 band(69., 89.)
                     .pl(px(73.))
-                    .font_family("Avenir Next")
+                    .font_family(if cfg!(windows) {
+                        "Segoe UI"
+                    } else {
+                        "Avenir Next"
+                    })
                     .text_size(px(69.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(0xf0f6fa))
@@ -459,7 +464,7 @@ impl Render for About {
                         .h(px(24.))
                         .flex()
                         .items_center()
-                        .font_family("Menlo")
+                        .font_family(super::prefs::FONTS[0])
                         .text_size(px(11.))
                         .text_color(rgb(if copied { 0x91e7c5 } else { 0x93baf0 }))
                         .child(if copied {
@@ -485,7 +490,7 @@ impl Render for About {
             )
             .child(
                 band(392., 26.)
-                    .font_family("Menlo")
+                    .font_family(super::prefs::FONTS[0])
                     .text_size(px(11.))
                     .text_color(rgb(0x777d86))
                     .child("Powered by ")
@@ -497,6 +502,26 @@ impl Render for About {
                     ),
             )
             .child(band(0., 37.).on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()))
+            .when(cfg!(windows), |el| {
+                el.child(
+                    div()
+                        .id("about-close")
+                        .test_support()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .w(px(46.))
+                        .h(px(34.))
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .text_color(rgb(0xffffff))
+                        .aria_label(tr("palette.footer_close"))
+                        .hover(|el| el.bg(rgb(0xc42b1c)))
+                        .child("✕")
+                        .on_click(|_, w, _| w.remove_window()),
+                )
+            })
     }
 }
 

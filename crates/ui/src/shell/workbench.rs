@@ -14,6 +14,8 @@ pub(super) type Location = (usize, usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Panel {
     Project,
+    Companion(super::companion::Page),
+    ReplacePrompt(usize),
     Paste,
     ImagePreview(Option<usize>, usize),
     Link,
@@ -47,6 +49,9 @@ pub(super) enum Panel {
 }
 #[derive(Default)]
 pub(super) struct Workbench {
+    pub probe: Option<gpui_kit::Task<()>>,
+    pub guide_theme: bool,
+    pub plugin_return: Option<settings::Tab>,
     pub update: super::details::Update,
     pub return_to_update: bool,
     pub update_task: Option<gpui_kit::Task<()>>,
@@ -314,6 +319,33 @@ impl AppShell {
         self.show(Panel::Link, w, c);
         self.ui.links.push(link);
     }
+    pub(super) fn reuse_prompt(&mut self, index: usize, append: bool, w: &mut Window, c: &mut Ctx) {
+        let (p, i) = self.data.focused;
+        let session = &mut self.data.projects[p].sessions[i];
+        let Some(prompt) = session.prompts.get(index) else {
+            return;
+        };
+        let (value, images) = session
+            .attachments
+            .sent
+            .get(&index)
+            .cloned()
+            .unwrap_or_else(|| (prompt.clone(), Vec::new()));
+        if append {
+            if !session.draft.is_empty() && !value.is_empty() {
+                session.draft.push('\n');
+            }
+            session.draft.push_str(&value);
+            session.attachments.pending.extend(images);
+        } else {
+            session.draft = value;
+            session.attachments.pending = images;
+        }
+        self.ui.terminal = None;
+        self.dismiss(w, c);
+        self.navigate(Route::Workspace, c);
+    }
+
     pub(super) fn insert_draft(&mut self, text: &str, w: &mut Window, c: &mut Ctx) {
         if let Some(field) = &self.ui.terminal {
             let (p, i) = self.data.focused;
@@ -337,6 +369,7 @@ impl AppShell {
         if self.ui.background.is_none() {
             self.ui.install_task = None;
         }
+        self.ui.probe = None;
         self.ui.panel = None;
         self.ui.paste.clear();
         self.ui.links.clear();
@@ -351,6 +384,8 @@ impl AppShell {
         self.dismiss(w, c);
         self.ui.selection.stop();
         self.ui.panel = Some(p);
+        self.ui.plugin_return = None;
+        self.ui.guide_theme = p == Panel::Guide && self.ui.background.is_none();
         if p == Panel::Guide
             && let Some(i) = self.ui.background.take()
         {
@@ -371,7 +406,7 @@ impl AppShell {
         };
         let field = match p {
             Panel::Project => Some(("", tr("ui.project_name_e_g_my_app"))),
-            Panel::Guide => Some(("~/projects/one-workspace", tr("terminal.directory"))),
+            Panel::Guide => Some((GUIDE_PATHS[0], tr("terminal.directory"))),
             Panel::Rename => Some((
                 s.filter(|s| s.title != s.automatic_title)
                     .and_then(|s| s.title.as_deref())
@@ -511,6 +546,11 @@ impl AppShell {
                 self.insert_draft(&text, w, c);
                 return;
             }
+            Panel::Guide if self.ui.guide_theme && self.ui.stage == setup::Stage::Choose => {
+                self.ui.guide_theme = false;
+                c.notify();
+                return;
+            }
             Panel::Guide if self.ui.option == 0 => {
                 if !matches!(self.ui.stage, setup::Stage::Choose | setup::Stage::Ready(_))
                     || !self.ui.installed[agent]
@@ -532,19 +572,24 @@ impl AppShell {
                 let directory = self.ui.option == 3 || panel == Panel::Guide;
                 if text.is_empty()
                     || matches!(text.as_str(), "." | "..")
-                    || (!directory && text.contains('/'))
+                    || (!directory && text.contains(['/', '\\']))
                 {
                     self.notice(tr("ui.enter_a_valid_project_name"), c);
                     return;
                 }
                 let path = if directory {
-                    text.trim_end_matches('/').to_string()
+                    text.trim_end_matches(['/', '\\']).to_string()
                 } else {
-                    format!("{}/{}", locations()[self.ui.option.min(2)], text)
+                    format!(
+                        "{}{}{}",
+                        locations()[self.ui.option.min(2)],
+                        if cfg!(windows) { "\\" } else { "/" },
+                        text
+                    )
                 };
                 let name = path
-                    .trim_end_matches('/')
-                    .rsplit('/')
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
                     .next()
                     .unwrap_or("")
                     .to_owned();
@@ -670,6 +715,24 @@ impl AppShell {
         }
     }
 }
+pub(super) const GUIDE_PATHS: [&str; 3] = if cfg!(windows) {
+    [
+        r"C:\Projects\one-workspace",
+        r"C:\Projects\demo",
+        r"C:\Projects\scratch",
+    ]
+} else {
+    [
+        "~/projects/one-workspace",
+        "~/projects/demo",
+        "~/projects/scratch",
+    ]
+};
+
 pub(super) fn locations() -> [&'static str; 3] {
-    ["~/projects", "~/workspace", "~/Desktop"]
+    if cfg!(windows) {
+        [r"C:\Projects", r"D:\Workspaces", r"C:\Users\Demo\Desktop"]
+    } else {
+        ["~/projects", "~/workspace", "~/Desktop"]
+    }
 }

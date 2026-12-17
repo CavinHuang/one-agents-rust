@@ -1,5 +1,4 @@
-//! The General tab: the language of the interface, the workspace and the
-//! terminal, the network proxy, and the permissions of the system.
+//! The General, Network proxy and System & permissions tabs.
 use super::SettingsEvent;
 use crate::shell::widgets::ui;
 use crate::shell::workbench::tr;
@@ -12,7 +11,7 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-use super::{SECTION_GAP, Settings, controls};
+use super::{SECTION_GAP, Settings, controls, local};
 use crate::{
     placeholder::{DATA_DIR, DETECTED_PROXY, DIAGNOSTIC_REPORTS},
     shell::{
@@ -56,8 +55,6 @@ pub(super) fn render(settings: &Settings, cx: &mut Context<Settings>) -> Div {
         .gap(ui(SECTION_GAP))
         .child(language(settings, cx))
         .child(workspace(settings, cx))
-        .child(controls::lower(proxy(settings, cx)))
-        .child(controls::lower(permissions(settings, cx)))
 }
 
 /// The languages the interface speaks, each named in itself.
@@ -174,6 +171,35 @@ fn workspace(settings: &Settings, cx: &mut Context<Settings>) -> Div {
             "settings-shell",
             |prefs| prefs.enhanced_shell = !prefs.enhanced_shell,
             cx,
+        ))
+        .child(controls::rule(cx))
+        .child(controls::row(
+            local([
+                "外链图片",
+                "Remote images",
+                "外部圖片",
+                "外部画像",
+                "외부 이미지",
+                "Imágenes externas",
+            ]),
+            tr("ui.preview_only_no_network_request"),
+            controls::action(
+                controls::switch_on(
+                    "settings-external-images",
+                    tr("ui.image"),
+                    prefs.preview.external_images,
+                    false,
+                    cx,
+                ),
+                cx.listener(|s, _, _, c| {
+                    s.update(
+                        |p| p.preview.external_images = !p.preview.external_images,
+                        c,
+                    )
+                }),
+            )
+            .into_any_element(),
+            cx,
         ));
     controls::section(
         controls::Form {
@@ -215,7 +241,7 @@ fn toggled(
 
 /// Where agents, installers and terminals take their proxy from, what
 /// bypasses it, and whether plain shells get it too.
-fn proxy(settings: &Settings, cx: &mut Context<Settings>) -> Div {
+pub(super) fn proxy(settings: &Settings, cx: &mut Context<Settings>) -> Div {
     let prefs = settings.prefs();
     let colors = settings_colors(cx);
     let modes = div().flex().mt(ui(PROXY_OVER)).gap(ui(PROXY_GAP)).children(
@@ -363,30 +389,37 @@ fn proxy(settings: &Settings, cx: &mut Context<Settings>) -> Div {
             )
             .child(div().h(ui(2.)))
             .child(
-                controls::button(
-                    "settings-proxy-test",
-                    &t!("settings.proxy_test"),
-                    controls::Emphasis::Normal,
-                    controls::face(ROW_BUTTON, 10., 12.),
-                    Some(IconName::Zap),
-                    cx,
-                )
-                .cursor_pointer()
-                .on_click(cx.listener(move |s, _, _, c| {
-                    let address = s.address.read(c).value().to_string();
-                    let invalid = !s.prefs.proxy.valid(&address);
-                    s.feedback(
-                        if invalid {
-                            tr("ui.invalid_proxy_address")
-                        } else {
-                            tr("ui.preview_only_no_network_request")
-                        },
-                        c,
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(ui(8.))
+                    .child(
+                        controls::button(
+                            "settings-proxy-test",
+                            &t!("settings.proxy_test"),
+                            controls::Emphasis::Normal,
+                            controls::face(ROW_BUTTON, 10., 12.),
+                            Some(IconName::Zap),
+                            cx,
+                        )
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |s, _, _, c| {
+                            let address = s.address.read(c).value().to_string();
+                            let invalid = !s.prefs.proxy.valid(&address);
+                            s.feedback(
+                                if invalid {
+                                    tr("ui.invalid_proxy_address")
+                                } else {
+                                    tr("ui.preview_only_no_network_request")
+                                },
+                                c,
+                            )
+                        })),
                     )
-                })),
+                    .child(super::plugins::ip_button("settings-proxy-ip", cx)),
             )
             .child(div().mt(ui(15.2)).child(controls::line(
-                &t!("settings.proxy_footnote"),
+                &t!("ui.preview_only_no_network_request"),
                 11.5,
                 FontWeight::NORMAL,
                 colors.faint,
@@ -435,7 +468,7 @@ fn field(
 }
 
 /// What the system lets the application do, and the ways to look after it.
-fn permissions(settings: &Settings, cx: &mut Context<Settings>) -> Div {
+pub(super) fn permissions(settings: &Settings, cx: &mut Context<Settings>) -> Div {
     let colors = settings_colors(cx);
     let summary = settings
         .permissions
@@ -507,7 +540,7 @@ fn permissions(settings: &Settings, cx: &mut Context<Settings>) -> Div {
                     })),
                 ),
         );
-    let buttons = div().flex().gap(ui(8.)).children([
+    let buttons = div().flex().flex_wrap().gap(ui(8.)).children([
         controls::button(
             "settings-diagnostics",
             &t!("settings.diagnostics", count = DIAGNOSTIC_REPORTS),
@@ -565,8 +598,16 @@ fn permissions(settings: &Settings, cx: &mut Context<Settings>) -> Div {
                             (
                                 tr("ui.file_access"),
                                 permission_text(settings.permissions[1]),
-                                tr("ui.full_disk_access_reduces_prompts_for"),
-                                tr("ui.full_disk_access"),
+                                if cfg!(windows) {
+                                    tr("ui.preview_only_permissions_unchanged")
+                                } else {
+                                    tr("ui.full_disk_access_reduces_prompts_for")
+                                },
+                                if cfg!(windows) {
+                                    tr("ui.enable")
+                                } else {
+                                    tr("ui.full_disk_access")
+                                },
                             )
                         };
                         div()

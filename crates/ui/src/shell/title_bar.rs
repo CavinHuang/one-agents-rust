@@ -23,7 +23,7 @@ use crate::{
 /// Height of the title bar, in points.
 pub(super) const HEIGHT: f32 = 40.;
 /// Space kept for the traffic lights before the first control.
-const LEFT_PADDING: f32 = 76.;
+const LEFT_PADDING: f32 = if cfg!(windows) { 10. } else { 76. };
 /// Space between the last control and the window edge.
 const RIGHT_PADDING: f32 = 18.;
 /// The least width of the part of the capsule that names the agent. The quota
@@ -71,7 +71,18 @@ fn left(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
         .min_w_0()
         .flex()
         .items_center()
-        .gap(ui(18.75))
+        .gap(ui(if cfg!(windows) { 8. } else { 18.75 }))
+        .when(cfg!(windows), |el| {
+            el.child(
+                Button::new("app-menu")
+                    .ghost()
+                    .tooltip("OneRust")
+                    .child("☰")
+                    .on_click(cx.listener(|s, _, w, c| {
+                        s.show(super::Panel::Companion(super::companion::Page::Menu), w, c)
+                    })),
+            )
+        })
         .child(
             Button::new("sidebar-toggle")
                 .ghost()
@@ -139,7 +150,7 @@ fn center(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                     .bg(gpui_kit::rgb(0x191b25))
                     .child(agent_mark(&session.agent, 13.))
                     .child(label(
-                        "zsh",
+                        crate::placeholder::SHELL_LABEL,
                         12.,
                         FontWeight::SEMIBOLD,
                         cx.theme().foreground,
@@ -188,7 +199,7 @@ fn session_group(session: &Session, quota: &Quota, cx: &Context<AppShell>) -> im
     };
     // What the capsule calls the session: the agent, and its state when the
     // state is what matters.
-    let state_text = status_text(session.status);
+    let state_text = super::details::phase(session);
     let name = if attention {
         format!("{} · {}", session.agent.name, state_text)
     } else {
@@ -244,7 +255,7 @@ fn session_group(session: &Session, quota: &Quota, cx: &Context<AppShell>) -> im
                         ))
                         .when(attention, |agent| {
                             agent.child(label(
-                                &format!(" · {}", status_text(session.status)),
+                                &format!(" · {}", super::details::phase(session)),
                                 13.,
                                 FontWeight::MEDIUM,
                                 state,
@@ -386,6 +397,26 @@ fn right(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
     div()
         .flex()
         .items_center()
+        .children(
+            [
+                ("app-logs", "≡", super::companion::Page::Logs),
+                (
+                    "app-notifications",
+                    "◉",
+                    super::companion::Page::Notifications,
+                ),
+            ]
+            .into_iter()
+            .map(|(id, glyph, page)| {
+                Button::new(id)
+                    .ghost()
+                    .tooltip(page.title())
+                    .child(glyph)
+                    .on_click(
+                        cx.listener(move |s, _, w, c| s.show(super::Panel::Companion(page), w, c)),
+                    )
+            }),
+        )
         .when(!on_dashboard, |bar| {
             bar.child(system_load(
                 &shell.data().system,

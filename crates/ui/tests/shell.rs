@@ -113,7 +113,16 @@ fn the_title_bar_keeps_the_reference_measures(cx: &mut TestAppContext) {
         assert!(near(sparkline.size.height.as_f32(), 11.));
 
         let divider = window.find("title-divider").bounds();
-        assert!(near(divider.origin.x.as_f32(), 1779.));
+        if cfg!(windows) {
+            let controls = window.find("window-controls").bounds();
+            assert!(divider.right() < controls.left());
+            assert!(
+                near(divider.origin.x.as_f32(), controls.left().as_f32() - 29.),
+                "{divider:?} {controls:?}"
+            );
+        } else {
+            assert!(near(divider.origin.x.as_f32(), 1779.));
+        }
         assert!(near(divider.origin.y.as_f32(), 14.));
         assert!(near(divider.size.height.as_f32(), 13.));
     })
@@ -572,19 +581,20 @@ fn the_sidebar_follows_the_measured_layout(cx: &mut TestAppContext) {
         assert!(near((mark.origin.x + name.right()).as_f32() / 2., 182.));
         assert!(near(mark.center().y.as_f32(), name.center().y.as_f32()));
         assert_eq!(frame_of(window, "navigation"), (132., 32., 0., 364.));
-        assert_eq!(frame_of(window, "section-header"), (176., 24., 0., 364.));
+        assert_eq!(frame_of(window, "plugin-navigation"), (169., 26., 0., 364.));
+        assert_eq!(frame_of(window, "section-header"), (212., 24., 0., 364.));
         // One card encloses the project's header, its files row and its sessions.
         assert_eq!(
             frame_of(window, ElementId::NamedInteger("project-group".into(), 0)),
-            (202., 136., 8., 348.)
+            (238., 136., 8., 348.)
         );
         assert_eq!(
             frame_of(window, ElementId::NamedInteger("project-card".into(), 0)),
-            (203., 68., 9., 346.)
+            (239., 68., 9., 346.)
         );
         assert_eq!(
             frame_of(window, ElementId::NamedInteger("session-card".into(), 0)),
-            (272., 60., 14., 336.)
+            (308., 60., 14., 336.)
         );
         assert_eq!(frame_of(window, "checklist-capsule"), (940., 26., 8., 348.));
         assert_eq!(frame_of(window, "dock"), (971., 38., 0., 364.));
@@ -605,7 +615,7 @@ fn the_focused_session_is_marked_on_the_divider(cx: &mut TestAppContext) {
             .find(ElementId::NamedInteger("session-card".into(), 0))
             .bounds();
         let tab = window.find("session-tab").bounds();
-        assert!(near(tab.origin.y.as_f32(), 280.5), "{tab:?}");
+        assert!(near(tab.origin.y.as_f32(), 316.5), "{tab:?}");
         assert!(near(tab.size.height.as_f32(), 43.), "{tab:?}");
         assert!(near(tab.origin.x.as_f32(), 364.), "{tab:?}");
         assert!(near(tab.size.width.as_f32(), 2.), "{tab:?}");
@@ -627,7 +637,7 @@ fn the_focused_session_is_marked_on_the_divider(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(near(
             window.find("session-tab").bounds().origin.y.as_f32(),
-            280.5
+            316.5
         ));
     })
     .unwrap();
