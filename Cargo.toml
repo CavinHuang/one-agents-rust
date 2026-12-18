@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/ui"]
+members = [
+    "crates/core",
+    "crates/agents",
+    "crates/pty",
+    "crates/worktree",
+    "crates/ui",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,3 +21,15 @@ serde_json = "1"
 similar = "2.7"
 regex = "1"
 url = "2"
+
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+tracing = "0.1"
+portable-pty = "0.9"
+alacritty_terminal = "0.25"
+bytes = "1"
+tempfile = "3"
