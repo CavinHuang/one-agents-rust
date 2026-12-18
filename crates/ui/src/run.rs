@@ -1,4 +1,8 @@
-//! Application bootstrap: assets, theme and the main window.
+//! Application bootstrap: assets, theme, Live runtime + Windows system tray,
+//! and offline Preview scenarios for UI tests.
+use std::sync::Arc;
+use std::time::Duration;
+
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Pixels, Result, Size, Task,
@@ -7,8 +11,10 @@ use gpui_kit::{
 
 use crate::{
     assets, perf,
-    shell::{self, AppShell},
+    runtime::{AppPaths, RuntimeBridge},
+    shell::{self, AppShell, live_workspace::LiveWorkspace},
     theme,
+    tray::{TrayCommand, TrayController},
 };
 
 /// Size of the main window on first launch, in points.
@@ -34,6 +40,7 @@ pub enum PreviewScenario {
 impl PreviewScenario {
     fn from_flag(flag: &str) -> Option<Self> {
         match flag {
+            "--preview=workspace" => Some(Self::Workspace),
             "--preview=empty" => Some(Self::Empty),
             "--preview=sync-failure" => Some(Self::UsageRefreshFailure),
             "--preview=sidebar-error" => Some(Self::SidebarError),
@@ -42,13 +49,171 @@ impl PreviewScenario {
     }
 }
 
-/// Start the desktop application and block until its last window closes.
+/// Start the desktop application. Launches Live mode by default, or an offline
+/// Preview scenario when `--preview=*` is explicitly supplied.
 pub fn run() {
-    let scenario = std::env::args()
+    let preview = std::env::args()
         .skip(1)
-        .find_map(|arg| PreviewScenario::from_flag(&arg))
-        .unwrap_or_default();
-    run_preview(scenario);
+        .find_map(|arg| PreviewScenario::from_flag(&arg));
+
+    if let Some(scenario) = preview {
+        run_preview(scenario);
+    } else {
+        run_live();
+    }
+}
+
+/// Start OneRust in Live mode backed by `one-core`, `one-agents`, `one-pty`,
+/// `one-worktree`, and (on Windows) single-process system tray residency.
+pub fn run_live() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+
+    perf::mark_launch();
+    crate::set_locale("zh-CN");
+
+    let paths = AppPaths::default_platform();
+    let bridge = match RuntimeBridge::initialize(paths, None) {
+        Ok(b) => Arc::new(b),
+        Err(err) => {
+            tracing::error!(%err, "failed to initialize Live RuntimeBridge; falling back to preview");
+            run_preview(PreviewScenario::Workspace);
+            return;
+        }
+    };
+
+    gpui_kit::application()
+        .with_assets(assets::AppAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            theme::init(cx);
+            shell::init(cx);
+            cx.set_global((*bridge).clone());
+
+            let tray = TrayController::install().ok();
+
+            // On Windows, closing the main window hides/keeps the app resident in
+            // the system tray instead of terminating active agent sessions.
+            #[cfg(not(windows))]
+            {
+                let b_close = Arc::clone(&bridge);
+                cx.on_window_closed(move |cx, _| {
+                    if cx.windows().is_empty() {
+                        b_close.shutdown_all_active();
+                        cx.quit();
+                    }
+                })
+                .detach();
+            }
+
+            let main_handle: Arc<std::sync::Mutex<Option<(AnyWindowHandle, Entity<LiveWorkspace>)>>> =
+                Arc::new(std::sync::Mutex::new(None));
+
+            let b_open = Arc::clone(&bridge);
+            let h_open = Arc::clone(&main_handle);
+            cx.spawn(async move |cx| {
+                let task = cx.update(|cx| open_live_window(cx, b_open));
+                if let Ok(pair) = task.await {
+                    if let Ok(mut guard) = h_open.lock() {
+                        *guard = Some(pair);
+                    }
+                }
+            })
+            .detach();
+
+            // Poll tray events and refresh tray tooltip counts periodically.
+            if let Some(tray) = tray {
+                let b_tray = Arc::clone(&bridge);
+                let h_tray = Arc::clone(&main_handle);
+                cx.spawn(async move |cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(250))
+                            .await;
+                        let (running, waiting) = b_tray.active_session_counts();
+                        tray.update_counts(running, waiting);
+
+                        if let Some(cmd) = tray.poll_command() {
+                            match cmd {
+                                TrayCommand::ShowMainWindow => {
+                                    let b_reopen = Arc::clone(&b_tray);
+                                    let h_reopen = Arc::clone(&h_tray);
+                                    let _ = cx.update(|cx| {
+                                        let has_live_window = !cx.windows().is_empty();
+                                        if has_live_window {
+                                            cx.activate(true);
+                                        } else {
+                                            let task = open_live_window(cx, b_reopen);
+                                            cx.spawn(async move |_| {
+                                                if let Ok(pair) = task.await {
+                                                    if let Ok(mut guard) = h_reopen.lock() {
+                                                        *guard = Some(pair);
+                                                    }
+                                                }
+                                            })
+                                            .detach();
+                                        }
+                                    });
+                                }
+                                TrayCommand::RequestQuit => {
+                                    let (r, w) = b_tray.active_session_counts();
+                                    if r + w == 0 {
+                                        b_tray.shutdown_all_active();
+                                        let _ = cx.update(|cx| cx.quit());
+                                        break;
+                                    } else {
+                                        let b_reopen = Arc::clone(&b_tray);
+                                        let h_reopen = Arc::clone(&h_tray);
+                                        let _ = cx.update(|cx| {
+                                            if let Ok(guard) = h_reopen.lock() {
+                                                if let Some((win, entity)) = guard.as_ref() {
+                                                    let _ = cx.update_window(*win, |_, _, cx| {
+                                                        entity.update(cx, |ws, cx| {
+                                                            ws.open_quit_confirmation(cx);
+                                                        });
+                                                    });
+                                                    cx.activate(true);
+                                                    return;
+                                                }
+                                            }
+                                            let task = open_live_window(cx, b_reopen);
+                                            cx.spawn(async move |cx| {
+                                                if let Ok((win, entity)) = task.await {
+                                                    let _ = cx.update_window(win, |_, _, cx| {
+                                                        entity.update(cx, |ws, cx| {
+                                                            ws.open_quit_confirmation(cx);
+                                                        });
+                                                    });
+                                                    if let Ok(mut guard) = h_reopen.lock() {
+                                                        *guard = Some((win, entity));
+                                                    }
+                                                }
+                                            })
+                                            .detach();
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+                .detach();
+            }
+        });
+}
+
+/// Open the Live desktop workspace window backed by `RuntimeBridge`.
+pub fn open_live_window(
+    cx: &mut App,
+    bridge: Arc<RuntimeBridge>,
+) -> Task<Result<(AnyWindowHandle, Entity<LiveWorkspace>)>> {
+    gpui_kit::open_window(main_window_options(cx), cx, move |w, cx| {
+        cx.new(|cx| LiveWorkspace::new(bridge, w, cx))
+    })
 }
 
 /// Open a named offline fixture in the native app.

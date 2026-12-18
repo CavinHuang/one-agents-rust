@@ -7,6 +7,8 @@ pub mod assets;
 pub mod perf;
 pub mod placeholder;
 pub mod run;
+pub mod runtime;
+pub mod tray;
 pub mod shell;
 pub mod theme;
 

@@ -2,6 +2,8 @@
 use std::{cell::Cell, rc::Rc};
 
 pub mod about;
+pub mod live_workspace;
+pub mod terminal_view;
 pub mod backdrop;
 pub mod dock;
 pub mod edge_strips;

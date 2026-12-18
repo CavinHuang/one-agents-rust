@@ -7,6 +7,56 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
+/// Plain-text structured viewport line snapshot for native desktop (GPUI) rendering
+/// and terminal find/selection integration without re-parsing ANSI escape sequences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewportSnapshot {
+    pub cols: usize,
+    pub rows: usize,
+    pub cursor_row: usize,
+    pub cursor_col: usize,
+    pub lines: Vec<String>,
+}
+
+/// Extracts the visible viewport lines and cursor coordinates directly from
+/// `alacritty_terminal::Term`.
+pub fn extract_viewport_snapshot(term: &Term<VoidListener>) -> ViewportSnapshot {
+    let grid = term.grid();
+    let cols = grid.columns();
+    let rows = grid.screen_lines();
+    let mut lines = Vec::with_capacity(rows);
+
+    for row in 0..rows {
+        let line = Line(row as i32);
+        let mut last_col = 0usize;
+        for col in (0..cols).rev() {
+            let cell = &grid[line][Column(col)];
+            if cell.c != ' ' {
+                last_col = col + 1;
+                break;
+            }
+        }
+        let mut text = String::with_capacity(last_col);
+        for col in 0..last_col {
+            let cell = &grid[line][Column(col)];
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            text.push(cell.c);
+        }
+        lines.push(text);
+    }
+
+    let cursor = grid.cursor.point;
+    ViewportSnapshot {
+        cols,
+        rows,
+        cursor_row: cursor.line.0.max(0) as usize,
+        cursor_col: cursor.column.0,
+        lines,
+    }
+}
+
 /// Serializes the current visible viewport of an `alacritty_terminal::Term`
 /// into an ANSI/SGR byte stream suitable for restoring `xterm.js` on attach/reconnect.
 pub fn serialize_term_snapshot(term: &Term<VoidListener>) -> Vec<u8> {

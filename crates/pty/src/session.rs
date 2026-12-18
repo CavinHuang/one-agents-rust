@@ -13,7 +13,7 @@ use tokio::sync::broadcast;
 
 use crate::error::PtyError;
 use crate::job::ProcessTreeGuard;
-use crate::snapshot::serialize_term_snapshot;
+use crate::snapshot::{ViewportSnapshot, extract_viewport_snapshot, serialize_term_snapshot};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PtySpawnConfig {
@@ -176,6 +176,19 @@ impl PtySessionHandle {
         match self.term.lock() {
             Ok(guard) => serialize_term_snapshot(&guard),
             Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn snapshot_lines(&self) -> ViewportSnapshot {
+        match self.term.lock() {
+            Ok(guard) => extract_viewport_snapshot(&guard),
+            Err(_) => ViewportSnapshot {
+                cols: 0,
+                rows: 0,
+                cursor_row: 0,
+                cursor_col: 0,
+                lines: Vec::new(),
+            },
         }
     }
 
