@@ -215,4 +215,32 @@ mod tests {
         assert!(!wt1.path.exists());
         assert_eq!(fs::read_to_string(wt2.path.join("README.md")).unwrap(), "hello from sess2\n");
     }
+
+    #[test]
+    fn rejects_empty_git_repository() {
+        let dir = TempDir::new().unwrap();
+        git::run_git(dir.path(), &["init"]).unwrap();
+        let err = validate_git_repo(dir.path()).unwrap_err();
+        assert!(matches!(err, WorktreeError::EmptyRepository(_)));
+    }
+
+    #[test]
+    fn file_diff_rejects_traversal_and_truncates_safely() {
+        let repo = init_sample_repo();
+        let head = validate_git_repo(repo.path()).unwrap().head_sha;
+
+        assert!(matches!(
+            file_diff(repo.path(), &head, "../secret.txt", 1024).unwrap_err(),
+            WorktreeError::InvalidPath(_)
+        ));
+        assert!(matches!(
+            file_diff(repo.path(), &head, "/etc/passwd", 1024).unwrap_err(),
+            WorktreeError::InvalidPath(_)
+        ));
+
+        fs::write(repo.path().join("README.md"), "你好世界".repeat(40)).unwrap();
+        let truncated = file_diff(repo.path(), &head, "README.md", 120).unwrap();
+        assert!(truncated.truncated);
+        assert!(truncated.diff.len() <= 120);
+    }
 }

@@ -117,12 +117,31 @@ pub fn list_changes(
     Ok(map.into_values().collect())
 }
 
+fn validate_rel_path(rel_path: &str) -> Result<(), WorktreeError> {
+    let p = Path::new(rel_path);
+    if rel_path.trim().is_empty() || p.is_absolute() {
+        return Err(WorktreeError::InvalidPath(rel_path.to_string()));
+    }
+    for comp in p.components() {
+        if matches!(
+            comp,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        ) {
+            return Err(WorktreeError::InvalidPath(rel_path.to_string()));
+        }
+    }
+    Ok(())
+}
+
 pub fn file_diff(
     worktree_path: &Path,
     base_commit_sha: &str,
     rel_path: &str,
     max_bytes: usize,
 ) -> Result<FileDiff, WorktreeError> {
+    validate_rel_path(rel_path)?;
     let mut raw = run_git(worktree_path, &["diff", base_commit_sha, "--", rel_path])?;
 
     if raw.is_empty() {

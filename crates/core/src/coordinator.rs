@@ -141,6 +141,15 @@ impl SessionCoordinator {
         &self.registry
     }
 
+    pub fn list_session_events_after(
+        &self,
+        session_id: &str,
+        after_seq: i64,
+        limit: i64,
+    ) -> Result<Vec<crate::model::EventRecord>, CoreError> {
+        self.db.list_session_events_after(session_id, after_seq, limit)
+    }
+
     pub fn event_bus(&self) -> &EventBus {
         &self.event_bus
     }
@@ -738,6 +747,8 @@ impl SessionCoordinator {
                 if let Some(pty) = self.pty_handles.write().await.remove(session_id) {
                     let _ = pty.terminate_tree().await;
                 }
+                let managed_home = self.config.managed_home_root.join(session_id);
+                let _ = one_agents::drivers::codex::hooks::cleanup_managed_codex_home(&managed_home);
             }
         }
 

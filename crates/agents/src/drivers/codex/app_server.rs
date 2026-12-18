@@ -81,6 +81,7 @@ impl CodexAppServerHandle {
         let pending_reader = Arc::clone(&pending);
         let events_reader = events_tx.clone();
         let active_turn_reader = Arc::clone(&active_turn_id);
+        let outbound_reader = outbound_tx.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -114,6 +115,17 @@ impl CodexAppServerHandle {
                         let current_turn = active_turn_reader.lock().await.clone();
                         if let Some(approval) = parse_approval_request(&id_str, m, &params, current_turn) {
                             let _ = events_reader.send(NormalizedAgentEvent::ApprovalRequested(approval));
+                        } else {
+                            let err_resp = json!({
+                                "id": msg.get("id").cloned().unwrap_or(Value::Null),
+                                "error": {
+                                    "code": -32601,
+                                    "message": format!("method not supported by OneRust: {m}")
+                                }
+                            });
+                            if let Ok(encoded) = serde_json::to_string(&err_resp) {
+                                let _ = outbound_reader.send(encoded);
+                            }
                         }
                     }
                     // 3. Server notification
@@ -123,6 +135,9 @@ impl CodexAppServerHandle {
                     }
                     (false, None) => {}
                 }
+            }
+            for (_, tx) in pending_reader.lock().await.drain() {
+                let _ = tx.send(Err(AgentError::ChannelClosed));
             }
             let _ = events_reader.send(NormalizedAgentEvent::ProcessExited { code: None });
         });
@@ -211,7 +226,14 @@ impl CodexAppServerHandle {
             .send(encoded)
             .map_err(|_| AgentError::ChannelClosed)?;
 
-        rx.await.map_err(|_| AgentError::ChannelClosed)?
+        match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(AgentError::ChannelClosed),
+            Err(_) => {
+                self.pending.lock().await.remove(&id_key);
+                Err(AgentError::Protocol(format!("RPC request `{method}` timed out after 30s")))
+            }
+        }
     }
 }
 
@@ -370,6 +392,16 @@ async fn handle_notification(
                 .unwrap_or("completed")
                 .to_string();
             let _ = tx.send(NormalizedAgentEvent::TurnCompleted { turn_id, status });
+        }
+        "error" => {
+            let message = params
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(Value::as_str)
+                .or_else(|| params.get("message").and_then(Value::as_str))
+                .unwrap_or("unknown agent error")
+                .to_string();
+            let _ = tx.send(NormalizedAgentEvent::Error { message });
         }
         _ => {}
     }

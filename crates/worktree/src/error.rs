@@ -12,6 +12,9 @@ pub enum WorktreeError {
     #[error("git command failed (`{cmd}`): {stderr}")]
     GitCommandFailed { cmd: String, stderr: String },
 
+    #[error("invalid relative path inside worktree: {0}")]
+    InvalidPath(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }

@@ -325,6 +325,34 @@ impl StateDb {
         Ok(out)
     }
 
+    pub fn list_session_events_after(
+        &self,
+        session_id: &str,
+        after_seq: i64,
+        limit: i64,
+    ) -> Result<Vec<EventRecord>, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT seq, session_id, turn_id, event_type, payload_json, created_at
+             FROM events WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![session_id, after_seq, limit], |row| {
+            Ok(EventRecord {
+                seq: row.get(0)?,
+                session_id: row.get(1)?,
+                turn_id: row.get(2)?,
+                event_type: row.get(3)?,
+                payload_json: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     pub fn latest_seq(&self) -> Result<i64, CoreError> {
         let conn = self.conn.lock().unwrap();
         let seq: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))?;

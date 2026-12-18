@@ -68,3 +68,12 @@ pub fn materialize_managed_codex_home_with_base(
 
     Ok(managed_home_dir.to_path_buf())
 }
+
+/// Removes a session's managed `CODEX_HOME` overlay directory (including any copied
+/// `auth.json` / `config.toml`) once the session is archived.
+pub fn cleanup_managed_codex_home(managed_home_dir: &Path) -> Result<(), AgentError> {
+    if managed_home_dir.exists() {
+        fs::remove_dir_all(managed_home_dir)?;
+    }
+    Ok(())
+}
