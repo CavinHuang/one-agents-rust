@@ -17,7 +17,8 @@ pub enum SessionStatus {
 }
 
 /// Where the plain shell is among [`agents`].
-pub const SHELL: usize = 5;
+pub const SHELL: usize = 9;
+pub const TOOL_SLOTS: usize = SHELL + 1;
 
 /// The agents the first version connects, plus a plain shell.
 pub fn agents() -> Vec<Agent> {
@@ -27,6 +28,10 @@ pub fn agents() -> Vec<Agent> {
         ("Claude Code", 0xe39a7b, 0x6b4a40, 0xd9967a),
         ("Kimi Code", 0xb9b9ff, 0x47477a, 0x8f8fe6),
         ("Grok", 0xc9cdd6, 0x50535a, 0xaeb3bd),
+        ("MiniMax Code", 0xe78eaa, 0x6e4056, 0xda82a8),
+        ("ZCode", 0x92966e, 0x52583a, 0xa6a979),
+        ("Qoder", 0x72ac91, 0x31594a, 0x88c3aa),
+        ("TRAE", 0x92a4af, 0x4f5c64, 0xb1c0c9),
         ("Shell", 0x9fd6a8, 0x3d6a49, 0x6fc98a),
     ]
     .into_iter()
@@ -59,7 +64,7 @@ pub enum Detection {
 /// What the sample pretends the detection found, for each agent before the
 /// plain shell.
 pub fn detections() -> Vec<Detection> {
-    vec![
+    let mut found = vec![
         Detection::Installed {
             version: "1.5.27",
             live: 1,
@@ -80,7 +85,9 @@ pub fn detections() -> Vec<Detection> {
         },
         Detection::Missing { configured: true },
         Detection::Missing { configured: false },
-    ]
+    ];
+    found.resize(SHELL, Detection::Missing { configured: false });
+    found
 }
 
 /// The address the sample pretends the system proxy is at.
@@ -153,6 +160,8 @@ pub struct SessionSource {
 #[derive(Default, Clone, Debug)]
 pub struct Activity {
     pub phase: usize,
+    /// Optional UI-only model metadata; never inferred from the tool name.
+    pub model: Option<String>,
     pub context: usize,
     pub snooze_until: usize,
     pub fork_native: bool,

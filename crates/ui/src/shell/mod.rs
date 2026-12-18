@@ -17,11 +17,17 @@ mod companion;
 mod continuation;
 mod dashboard;
 mod details;
+mod file_diff;
+mod file_media;
+mod file_window;
 mod files;
 mod main_pane;
 mod native;
 mod onboarding;
 mod panels;
+mod project_matrix;
+mod prompt_search;
+mod screens;
 mod windows;
 mod workbench;
 use workbench::{Panel, Workbench};
@@ -74,8 +80,10 @@ pub enum Route {
     Workspace,
     /// Usage and cost statistics.
     Dashboard,
-    /// A live snapshot of every session.
+    /// A read-only snapshot of all projects.
     MissionControl,
+    /// Interactive preview of up to four sessions in this project.
+    ProjectMatrix,
     Files,
 }
 
@@ -87,6 +95,11 @@ const DIVIDER_DRAG_THRESHOLD: f32 = 2.;
 pub struct AppShell {
     activation: Option<Subscription>,
     appearance: Option<Subscription>,
+    #[cfg(windows)]
+    display_observer: Option<Subscription>,
+    file_window_owner: Option<file_window::Origin>,
+    file_window_child: Option<gpui_kit::AnyWindowHandle>,
+    _file_revisions: Subscription,
     native_menu: Option<native::MenuState>,
     ui: Workbench,
     route: Route,
@@ -132,6 +145,42 @@ impl AppShell {
         Self::with_data(Snapshot::sample(), cx)
     }
 
+    pub fn preview(
+        scenario: crate::run::PreviewScenario,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) -> Self {
+        use crate::run::PreviewScenario::*;
+        let mut data = Snapshot::sample();
+        if scenario == Empty {
+            data.projects.clear();
+            data.checklist_done = 0;
+            data.quota.remaining_percent = None;
+            data.quota.elapsed_percent = None;
+            data.quota.resets_in.clear();
+            data.quota.resets_at.clear();
+        }
+        if scenario == SidebarError {
+            let project = &mut data.projects[0];
+            project.name = "sample-project".into();
+            project.tint = gpui_kit::rgb(0x408963).into();
+            let session = &mut project.sessions[0];
+            session.title = Some("样例会话".into());
+            session.status = placeholder::SessionStatus::Stopped;
+            session.activity.phase = 10;
+            session.activity.model = Some("sample-model".into());
+            session.updated_hours_ago = 30;
+            data.checklist_done = data.checklist_total;
+        }
+        let mut shell = Self::with_data(data, c);
+        shell.ui.dashboard.empty_ledger = scenario == Empty;
+        shell.ui.dashboard.fail_next_refresh = scenario == UsageRefreshFailure;
+        if scenario == Empty {
+            shell.show(Panel::Guide, w, c);
+        }
+        shell
+    }
+
     /// A shell showing the given data.
     pub fn with_data(mut data: Snapshot, cx: &mut Context<Self>) -> Self {
         for session in data.projects.iter_mut().flat_map(|p| p.sessions.iter_mut()) {
@@ -140,12 +189,17 @@ impl AppShell {
         Self {
             activation: None,
             appearance: None,
+            #[cfg(windows)]
+            display_observer: None,
             native_menu: None,
+            file_window_owner: None,
+            file_window_child: None,
+            _file_revisions: files::observe_revisions(cx),
             ui: Workbench {
                 steps: std::array::from_fn(|i| i < data.checklist_done as usize),
-                permissions: [0, 1],
+                permissions: [1, 1],
                 installed: native::DEFAULT_TOOLS,
-                synced: native::DEFAULT_TOOLS,
+                synced: native::DEFAULT_SYNCED,
                 ..Default::default()
             },
             route: Route::Workspace,
@@ -221,16 +275,27 @@ impl AppShell {
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         // The capsule the card hangs under is not on every screen.
         self.close_quota(cx);
-        self.ui.handoff = None;
+        if self.ui.handoff.as_ref().is_some_and(|job| {
+            self.data
+                .focused_session()
+                .is_none_or(|item| item.id != job.parent)
+        }) {
+            self.ui.handoff = None;
+        }
         if self.ui.background.is_none() {
             self.ui.install_task = None;
         }
         self.ui.stage = setup::Stage::Choose;
         self.ui.panel = None;
+        self.ui.prompt_search = None;
+        self.ui.project_picker = None;
         self.ui.field = None;
         self.ui.message = None;
         self.session_row.set(None);
         self.ui.selection.clear();
+        if route != Route::ProjectMatrix && self.ui.project_matrix.take().is_some() {
+            self.ui.find = None;
+        }
         self.route = route;
         self.ui.refocus = true;
         cx.notify();
@@ -348,7 +413,12 @@ impl AppShell {
             return;
         };
         if own == "Shell" {
-            self.open_menu(window, |cx| Menu::for_shell(project, session, at, cx), cx);
+            let has_matrix = self.data.projects[project].sessions.len() > 1;
+            self.open_menu(
+                window,
+                |cx| Menu::for_shell(project, session, has_matrix, at, cx),
+                cx,
+            );
             return;
         }
         let kind = self.data.projects[project].sessions[session]
@@ -615,6 +685,51 @@ impl AppShell {
             settings.update(c, |s, c| s.open_account(tool, None, w, c))
         }
     }
+    fn open_window_preview(&mut self, options: gpui_kit::WindowOptions, cx: &mut Context<Self>) {
+        use gpui_kit::TaskExt as _;
+        let mut data = self.data.clone();
+        for project in &mut data.projects {
+            project.sessions.clear();
+        }
+        let project = data.focused.0.min(data.projects.len().saturating_sub(1));
+        data.focused = (project, 0);
+        let preview_shell = cfg!(windows) && !data.projects.is_empty();
+        let prefs = self.prefs;
+        let scene = self.backdrop.preset();
+        let still = self.backdrop.eco();
+        let accounts = self.ui.accounts.clone();
+        let installed = self.ui.installed;
+        let synced = self.ui.synced;
+        let backups = self.ui.backups;
+        let steps = self.ui.steps;
+        let hidden = self.ui.hidden;
+        let empty_ledger = self.ui.dashboard.empty_ledger;
+        gpui_kit::open_window(options, cx, move |_, cx| {
+            cx.new(|cx| {
+                let mut shell = Self::with_data(data, cx);
+                shell.prefs = prefs;
+                shell.ui.accounts = accounts;
+                shell.ui.installed = installed;
+                shell.ui.synced = synced;
+                shell.ui.backups = backups;
+                shell.ui.steps = steps;
+                shell.ui.hidden = hidden;
+                shell.ui.dashboard.empty_ledger = empty_ledger;
+                shell
+                    .backdrop
+                    .configure(prefs.preview.rain, prefs.preview.lightning);
+                shell.backdrop.set_preset(scene);
+                shell.backdrop.set_eco(still);
+                if preview_shell {
+                    // Match the Windows window's initial Shell without opening a PTY.
+                    shell.launch(project, placeholder::SHELL, cx);
+                }
+                shell
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
     /// Do what a command of the palette says.
     fn run(&mut self, id: CommandId, window: &mut Window, cx: &mut Context<Self>) {
         match id {
@@ -625,7 +740,18 @@ impl AppShell {
             }
             CommandId::Project => self.show(Panel::Project, window, cx),
             CommandId::Files => self.files(self.data.focused.0, cx),
+            CommandId::FileWindow => file_window::open(self, window, cx),
+            CommandId::Rename => {
+                if self.data.focused_session().is_some() {
+                    self.show(Panel::Rename, window, cx)
+                }
+            }
+            CommandId::Next => self.cycle(1, cx),
+            CommandId::WeChat => self.show(Panel::Companion(companion::Page::WeChat), window, cx),
+            CommandId::Ip => self.show(Panel::Companion(companion::Page::Ip), window, cx),
             CommandId::Recent => self.show(Panel::Recent, window, cx),
+            CommandId::PromptSearch => self.toggle_prompt_search(window, cx),
+            CommandId::MarkUnread => self.mark_unread(cx),
             CommandId::History => {
                 if matches!(self.ui.panel, Some(Panel::Prompts | Panel::HistoryList)) {
                     self.dismiss(window, cx)
@@ -677,6 +803,10 @@ impl AppShell {
             CommandId::Review => self.show(Panel::Review, window, cx),
             CommandId::Handoff => self.show(Panel::Handoff, window, cx),
             CommandId::Restore => self.restore(cx),
+            CommandId::Zoom(step) if self.route == Route::ProjectMatrix => {
+                self.zoom_matrix(step);
+                cx.notify();
+            }
             CommandId::Zoom(step) => {
                 let (p, i) = self.data.focused;
                 if let Some(session) = self
@@ -702,6 +832,13 @@ impl AppShell {
                 window.refresh();
                 cx.refresh_windows()
             }
+            CommandId::ThemeMode(mode) => {
+                use gpui_kit::WindowAppearance::{Light, VibrantLight};
+                let light = matches!(window.appearance(), Light | VibrantLight);
+                let mut prefs = self.prefs;
+                prefs.select_theme_mode(mode, light);
+                self.apply(prefs, cx);
+            }
             CommandId::Theme(index) => {
                 let light = index >= prefs::FIRST_LIGHT;
                 if light != (self.prefs.theme >= prefs::FIRST_LIGHT) {
@@ -721,7 +858,12 @@ impl AppShell {
             }
             CommandId::Guide => self.show(Panel::Guide, window, cx),
             CommandId::Diagnostics => self.show(Panel::Diagnostics, window, cx),
-            CommandId::About => about::open(window, cx),
+            CommandId::About => {
+                if self.ui.panel == Some(Panel::Companion(companion::Page::Menu)) {
+                    self.dismiss(window, cx);
+                }
+                about::open(window, cx);
+            }
             CommandId::Agents => {
                 self.toggle_settings(window, cx);
                 if let Some(settings) = self.settings() {
@@ -729,40 +871,15 @@ impl AppShell {
                 }
             }
             CommandId::NewWindow => {
-                use gpui_kit::TaskExt as _;
-                let mut data = self.data.clone();
-                for project in &mut data.projects {
-                    project.sessions.clear();
-                }
-                data.focused = (0, 0);
-                let prefs = self.prefs;
-                let scene = self.backdrop.preset();
-                let still = self.backdrop.eco();
-                let accounts = self.ui.accounts.clone();
-                let installed = self.ui.installed;
-                let synced = self.ui.synced;
-                let backups = self.ui.backups;
-                let steps = self.ui.steps;
-                let hidden = self.ui.hidden;
-                gpui_kit::open_window(crate::run::main_window_options(cx), cx, move |_, cx| {
-                    cx.new(|cx| {
-                        let mut shell = Self::with_data(data, cx);
-                        shell.prefs = prefs;
-                        shell.ui.accounts = accounts;
-                        shell.ui.installed = installed;
-                        shell.ui.synced = synced;
-                        shell.ui.backups = backups;
-                        shell.ui.steps = steps;
-                        shell.ui.hidden = hidden;
-                        shell
-                            .backdrop
-                            .configure(prefs.preview.rain, prefs.preview.lightning);
-                        shell.backdrop.set_preset(scene);
-                        shell.backdrop.set_eco(still);
-                        shell
-                    })
-                })
-                .detach_and_log_err(cx);
+                self.open_window_preview(crate::run::main_window_options(cx), cx)
+            }
+            #[cfg(windows)]
+            CommandId::OpenOnDisplay => {
+                self.show(Panel::DisplayChooser(screens::Placement::Open), window, cx)
+            }
+            #[cfg(windows)]
+            CommandId::MoveToDisplay => {
+                self.show(Panel::DisplayChooser(screens::Placement::Move), window, cx)
             }
             CommandId::Agent(index) => {
                 if self.ui.installed.get(index) == Some(&false) {
@@ -780,10 +897,19 @@ impl AppShell {
             }
             CommandId::Dashboard => self.navigate(Route::Dashboard, cx),
             CommandId::Overview => self.navigate(Route::MissionControl, cx),
+            CommandId::ProjectMatrix => self.toggle_project_matrix(cx),
             CommandId::ToggleSidebar => self.toggle_sidebar(cx),
             CommandId::ToggleRail => self.toggle_rail(cx),
             CommandId::NextWaiting => self.next_waiting(cx),
             CommandId::Settings => self.toggle_settings(window, cx),
+            CommandId::SettingsTab(tab) => {
+                if self.settings.is_none() {
+                    self.toggle_settings(window, cx);
+                }
+                if let Some(settings) = self.settings() {
+                    settings.update(cx, |s, c| s.show(tab, c));
+                }
+            }
             CommandId::Scene(preset) => {
                 self.prefs.scene = preset;
                 self.backdrop.set_preset(preset);
@@ -843,10 +969,31 @@ impl AppShell {
         self.run(CommandId::Agent(placeholder::SHELL), window, cx);
     }
 
+    fn mark_unread(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.data.focused_session() {
+            self.ui.unread.insert(session.id);
+            cx.notify();
+        }
+    }
+
     /// Go to the session that waits for the user after the focused one. It is
     /// shown where it was hidden.
     fn next_waiting(&mut self, cx: &mut Context<Self>) {
-        if let Some(focused) = dock::next_waiting(&self.data) {
+        let unread_next = self
+            .data
+            .projects
+            .iter()
+            .enumerate()
+            .flat_map(|(pi, p)| {
+                p.sessions
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, s)| ((pi, i), s))
+            })
+            .filter(|(seat, s)| *seat != self.data.focused && self.ui.unread.contains(&s.id))
+            .map(|(seat, _)| seat)
+            .min_by_key(|seat| (*seat <= self.data.focused, *seat));
+        if let Some(focused) = dock::next_waiting(&self.data).or(unread_next) {
             self.select(focused, cx);
             // The card shows the session that had the focus.
             self.close_quota(cx);
@@ -879,6 +1026,9 @@ impl AppShell {
 
     /// Points the sidebar occupies in this window, following the pointer during a drag.
     fn sidebar_width(&self, window: &Window) -> f32 {
+        if self.file_window_owner.is_some() {
+            return 0.;
+        }
         let window_width = window.bounds().size.width.as_f32();
         match self.press {
             Some(press) if press.dragging => self.sidebar.drag_width(press.x, window_width),
@@ -926,8 +1076,24 @@ impl AppShell {
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         perf::log_first_frame();
+        if self.file_window_owner.is_some() {
+            return file_window::render(self, window, cx).into_any_element();
+        }
         if self.activation.is_none() {
             windows::register(window, cx);
+            #[cfg(windows)]
+            {
+                let shell = cx.entity().downgrade();
+                self.display_observer = Some(cx.observe_displays(move |_, c| {
+                    if let Some(view) = shell.upgrade() {
+                        view.update(c, |s, c| {
+                            if matches!(s.ui.panel, Some(Panel::DisplayChooser(_))) {
+                                c.notify();
+                            }
+                        });
+                    }
+                }));
+            }
             window.set_window_title("OneRust");
             self.appearance = Some(cx.observe_window_appearance(window, |s, w, c| {
                 if s.prefs.theme_mode == prefs::ThemeModeChoice::System {
@@ -979,7 +1145,7 @@ impl Render for AppShell {
 
         let sidebar_width = self.sidebar_width(window);
         let main = main_pane::render(self, window, cx);
-        if self.route == Route::Workspace
+        if matches!(self.route, Route::Workspace | Route::ProjectMatrix)
             && self.ui.panel.is_none()
             && self.settings.is_none()
             && self.palette.is_none()
@@ -1033,6 +1199,10 @@ impl Render for AppShell {
             .on_action(
                 cx.listener(|s, _: &shortcuts::History, w, c| s.run(CommandId::History, w, c)),
             )
+            .on_action(
+                cx.listener(|s, _: &shortcuts::PromptSearch, w, c| s.toggle_prompt_search(w, c)),
+            )
+            .on_action(cx.listener(|s, _: &shortcuts::MarkUnread, _, c| s.mark_unread(c)))
             .on_action(cx.listener(|s, _: &shortcuts::Rename, w, c| {
                 if s.ui.panel.is_none() && s.palette.is_none() && s.data.focused_session().is_some()
                 {
@@ -1097,6 +1267,8 @@ impl Render for AppShell {
                     this.cancel_panel(w, c)
                 } else if this.route == Route::Files {
                     files::leave(this, true, w, c)
+                } else if this.route == Route::ProjectMatrix {
+                    this.leave_project_matrix(c);
                 } else if this.route != Route::Workspace {
                     this.navigate(Route::Workspace, c)
                 } else if this.palette.is_none() {
@@ -1121,7 +1293,9 @@ impl Render for AppShell {
                 } else if key == "escape" {
                     if this.ui.panel.is_some() || this.ui.message.is_some() {
                         this.cancel_panel(w, c)
-                    } else if this.route == Route::Workspace && this.ui.find.is_some() {
+                    } else if matches!(this.route, Route::Workspace | Route::ProjectMatrix)
+                        && this.ui.find.is_some()
+                    {
                         this.close_find(w, c);
                     } else if this.route == Route::Workspace && this.ui.handoff.is_some() {
                         this.cancel_handoff(c);
@@ -1129,16 +1303,51 @@ impl Render for AppShell {
                         files::find(this, w, c)
                     } else if this.route == Route::Files {
                         files::leave(this, true, w, c)
-                    } else if this.route == Route::Workspace
+                    } else if matches!(this.route, Route::Workspace | Route::ProjectMatrix)
                         && this.data.focused_session().is_some()
                     {
                         let (pi, si) = this.data.focused;
                         this.ui.selection.clear();
                         this.data.projects[pi].sessions[si].hide_tip = true;
                         c.notify()
-                    } else {
+                    } else if this.route != Route::ProjectMatrix {
                         this.navigate(Route::Workspace, c);
                         this.focus.focus(w, c)
+                    }
+                } else if this.route == Route::ProjectMatrix
+                    && this.ui.panel.is_none()
+                    && !cfg!(windows)
+                    && key == "f6"
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform
+                {
+                    this.cycle_matrix_cell(
+                        if event.keystroke.modifiers.shift {
+                            -1
+                        } else {
+                            1
+                        },
+                        c,
+                    );
+                    c.stop_propagation();
+                } else if this.route == Route::ProjectMatrix && this.ui.panel.is_none() {
+                    #[cfg(windows)]
+                    {
+                        let modifiers = event.keystroke.modifiers;
+                        if modifiers.control && !modifiers.alt && !modifiers.platform {
+                            match (key, modifiers.shift) {
+                                ("1" | "2" | "3" | "4", false) => {
+                                    this.focus_matrix_slot((key.as_bytes()[0] - b'1') as usize, c);
+                                    c.stop_propagation();
+                                }
+                                ("pageup" | "pagedown", true) => {
+                                    this.cycle_matrix_cell(if key == "pageup" { -1 } else { 1 }, c);
+                                    c.stop_propagation();
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                 } else if this.ui.panel.is_none()
                     && this.route == Route::Dashboard
@@ -1159,11 +1368,7 @@ impl Render for AppShell {
             .on_action(
                 cx.listener(|this, _: &OpenDashboard, _, cx| this.navigate(Route::Dashboard, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &OpenOverview, _, cx| {
-                    this.navigate(Route::MissionControl, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &OpenOverview, _, cx| this.toggle_project_matrix(cx)))
             .on_action(cx.listener(|this, _: &StartShell, window, cx| this.start_shell(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleSettings, window, cx| {
@@ -1177,7 +1382,7 @@ impl Render for AppShell {
             .text_color(theme.foreground)
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size * self.prefs.scale.factor())
-            .child(title_bar::render(self, cx))
+            .child(title_bar::render(self, window, cx))
             .child(
                 div()
                     .id("shell-body")
@@ -1214,6 +1419,7 @@ impl Render for AppShell {
             .children(self.quota.as_ref().map(|(card, _)| card.clone()))
             .children(self.settings.as_ref().map(|(settings, _)| settings.clone()))
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
+            .into_any_element()
     }
 }
 

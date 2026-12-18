@@ -424,7 +424,8 @@ fn main() {
         }
         click(&mut cx, window, tab(Tab::Agents));
         shot(&mut cx, window, dir, &format!("settings-agents-{locale}"));
-        click(&mut cx, window, "settings-agents-connect");
+        click(&mut cx, window, tab(Tab::System));
+        click(&mut cx, window, "settings-onboarding");
         shot(&mut cx, window, dir, &format!("guide-theme-{locale}"));
         click(&mut cx, window, "guide-theme-next");
         shot(&mut cx, window, dir, &format!("guide-{locale}"));
@@ -441,10 +442,11 @@ fn main() {
         );
         type_text(&mut cx, window, "~/Desktop");
         shot(&mut cx, window, dir, &format!("guide-warning-{locale}"));
+        click(&mut cx, window, "guide-back");
         click(
             &mut cx,
             window,
-            ElementId::NamedInteger("guide-install".into(), 3),
+            ElementId::NamedInteger("install".into(), 3),
         );
         shot(&mut cx, window, dir, &format!("guide-confirm-{locale}"));
         click(&mut cx, window, "install-confirm");
@@ -470,7 +472,7 @@ fn main() {
         for (tab_name, button, name) in [
             (
                 Tab::System,
-                ElementId::from("settings-permissions-details"),
+                ElementId::from("settings-permissions-check"),
                 "extra-permissions",
             ),
             (
@@ -856,7 +858,9 @@ fn shot(cx: &mut HeadlessAppContext, window: AnyWindowHandle, dir: &Path, name: 
 
 fn states(dir: &Path, locale: &str) {
     let mut cx = context();
-    let (win, _) = open(&mut cx, MINIMUM, Snapshot::sample());
+    let mut sample = Snapshot::sample();
+    sample.projects[0].sessions[0].activity.context = 90;
+    let (win, _) = open(&mut cx, MINIMUM, sample);
     let id = |name: &'static str, i| ElementId::NamedInteger(name.into(), i);
     let snap = |c: &mut HeadlessAppContext, name: &str| {
         shot(c, win, dir, &format!("states-{name}-{locale}"))
@@ -874,9 +878,6 @@ fn states(dir: &Path, locale: &str) {
     click(&mut cx, win, "terminal-entry");
     type_text(&mut cx, win, "README.md");
     press(&mut cx, win, "enter");
-    tap(&mut cx, "telemetry");
-    snap(&mut cx, "metrics");
-    click(&mut cx, win, id("context", 90));
     snap(&mut cx, "warning");
     tap(&mut cx, "snooze");
     press(&mut cx, win, "cmd-n");
@@ -913,11 +914,8 @@ fn states(dir: &Path, locale: &str) {
     snap(&mut cx, "auth");
     press(&mut cx, win, "escape"); // Cancel the authorization preview.
     press(&mut cx, win, "escape");
-    settings(&mut cx, Tab::System);
-    tap(&mut cx, "settings-permissions-details");
-    scroll(&mut cx, win);
-    click(&mut cx, win, id("permission-state", 1));
-    tap(&mut cx, "settings-feedback");
+    scenarios(&mut cx);
+    click(&mut cx, win, id("example-permission", 1));
     snap(&mut cx, "denied");
     press(&mut cx, win, "escape");
     scenarios(&mut cx);

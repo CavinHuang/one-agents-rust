@@ -340,12 +340,26 @@ fn labels_follow_the_interface_language(cx: &mut TestAppContext) {
         onerust_ui::set_locale("en");
         window.render_frame(cx);
         assert_eq!(window.find("nav-dashboard").label(), Some("Dashboard"));
-        assert_eq!(window.find("nav-mission-control").label(), Some("Overview"));
+        assert_eq!(
+            window.find("nav-mission-control").label(),
+            Some(if cfg!(windows) {
+                "All ready"
+            } else {
+                "Overview"
+            })
+        );
 
         onerust_ui::set_locale("zh-CN");
         window.render_frame(cx);
-        assert_eq!(window.find("nav-dashboard").label(), Some("看板"));
-        assert_eq!(window.find("nav-mission-control").label(), Some("总览"));
+        assert_eq!(window.find("nav-dashboard").label(), Some("统计看板"));
+        assert_eq!(
+            window.find("nav-mission-control").label(),
+            Some(if cfg!(windows) {
+                "全部就绪"
+            } else {
+                "总览"
+            })
+        );
     })
     .unwrap();
 }
@@ -536,6 +550,9 @@ fn only_agents_with_a_waiting_session_get_a_strip(cx: &mut TestAppContext) {
         assert!(window.try_find("dock-pill").is_none());
         let lamp = window.find("dock-lamp").bounds();
         assert!(near(lamp.size.width.as_f32(), 7.) && near(lamp.origin.x.as_f32(), 13.));
+        if cfg!(windows) {
+            assert!(window.find("sidebar-prompt-search").visible());
+        }
     })
     .unwrap();
 
@@ -879,4 +896,142 @@ fn the_star_field_moves_faster_while_a_meteor_is_in_it(cx: &mut TestAppContext) 
     assert_eq!(asked.get(), 0);
     pass(cx, 20);
     assert_eq!(asked.get(), 1);
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn custom_caption_keeps_native_controls_outside_the_client_actions(cx: &mut TestAppContext) {
+    let (window, _) = support::open_shell(cx, MINIMUM);
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        let drag = w.find("title-drag-gap").bounds();
+        let menu = w.find("app-menu").bounds();
+        let tab = w.find("title-tab").bounds();
+        let caption = w.find("window-controls").bounds();
+        assert!(menu.right() < drag.left());
+        assert!(tab.right() < drag.left());
+        assert!(drag.right() < caption.left());
+        w.click("app-menu", c);
+        assert!(w.find("app-menu-commands").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn sidebar_brand_keeps_a_gutter_at_120_percent_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (window, _) = support::open_shell(cx, MINIMUM);
+    cx.update_window(window.into(), |_, w, c| {
+        use gpui_kit::ElementId;
+
+        w.click("app-menu", c);
+        w.click(ElementId::NamedInteger("app-scale".into(), 3), c);
+        w.press("escape", c);
+        w.render_frame(c);
+
+        let frame = w.find("identity").bounds();
+        let mark = w.find("identity-mark").bounds();
+        let name = w.find("identity-name").bounds();
+        assert!(mark.left().as_f32() >= frame.left().as_f32() + 8.);
+        assert!(name.right().as_f32() <= frame.right().as_f32() - 8.);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn narrow_zoom_keeps_the_chinese_dashboard_label_and_navigation(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    onerust_ui::set_locale("zh-CN");
+    let (window, shell) = support::open_shell(cx, MINIMUM);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("app-menu", c);
+        w.click(ElementId::NamedInteger("app-scale".into(), 3), c);
+        w.press("escape", c);
+        w.render_frame(c);
+
+        let sidebar = w.find("sidebar").bounds();
+        assert!(near(
+            sidebar.size.width.as_f32(),
+            MINIMUM.width.as_f32() * 0.2
+        ));
+        let dash = w.find("nav-dashboard");
+        let label = w.find("nav-dashboard-label");
+        assert_eq!(dash.label(), Some("统计看板"));
+        assert!(label.visible());
+        // Measure allocated space, not the test renderer's fallback glyph width.
+        // Four full-size ideographs at 120% need about 57.6 logical points.
+        let content = w.find("nav-dashboard-content").bounds();
+        let icon = w.find("nav-dashboard-icon").bounds();
+        assert!(
+            (content.size.width - icon.size.width).as_f32() >= 57.6,
+            "{content:?} {icon:?}"
+        );
+        assert!(label.bounds().right() < dash.bounds().right());
+        assert!(w.find("nav-overview-label").visible());
+        w.click("nav-dashboard", c);
+        assert_eq!(shell.read(c).route(), Route::Dashboard);
+    })
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn windows_sidebar_matches_ready_count_plugins_and_collapsed_project(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, gpui_kit::size(px(1280.), px(720.)));
+    cx.update_window(window.into(), |_, w, c| {
+        onerust_ui::set_locale("zh-CN");
+        w.render_frame(c);
+        assert_eq!(w.find("nav-mission-control").label(), Some("全部就绪"));
+        assert_eq!(w.find("sidebar-session-count").label(), Some("1 会话"));
+        assert!(w.find("sidebar-wechat-indicator").visible());
+        assert!(w.find("sidebar-ip-indicator").visible());
+        w.click("project-header", c);
+        assert_eq!(
+            w.find(("collapsed-project-count", 0usize)).label(),
+            Some("1")
+        );
+        assert_eq!(w.find("sidebar-session-count").label(), Some("1 会话"));
+        assert!(
+            w.try_find(ElementId::NamedInteger("session-card".into(), 0))
+                .is_none()
+        );
+        w.click("project-header", c);
+        assert!(
+            w.find(ElementId::NamedInteger("session-card".into(), 0))
+                .visible()
+        );
+        w.click("nav-mission-control", c);
+        assert_eq!(shell.read(c).route(), Route::MissionControl);
+        w.click("app-menu", c);
+        w.click(ElementId::NamedInteger("app-scale".into(), 3), c);
+        w.press("escape", c);
+        w.render_frame(c);
+        assert_eq!(w.find("sidebar-session-count").label(), Some("1 会话"));
+    })
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn windows_sidebar_uses_only_supplied_model_metadata(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let mut data = onerust_ui::placeholder::Snapshot::sample();
+    let session = &mut data.projects[0].sessions[0];
+    session.status = onerust_ui::placeholder::SessionStatus::Stopped;
+    session.updated_hours_ago = 30;
+    session.activity.phase = 10;
+    session.activity.model = Some("fixture-model".into());
+    let (window, _) = support::open_shell_with(cx, gpui_kit::size(px(1280.), px(720.)), data);
+    cx.update_window(window.into(), |_, w, c| {
+        onerust_ui::set_locale("zh-CN");
+        w.render_frame(c);
+        assert_eq!(w.find("nav-mission-control").label(), Some("全部就绪"));
+        assert_eq!(
+            w.find(("sidebar-session-model", 0usize)).label(),
+            Some("fixture-model")
+        );
+        let updated = w.find(ElementId::NamedInteger("session-updated".into(), 0));
+        assert!(updated.visible());
+    })
+    .unwrap();
 }

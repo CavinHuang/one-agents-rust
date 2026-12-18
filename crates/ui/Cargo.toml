@@ -18,5 +18,9 @@ similar.workspace = true
 regex.workspace = true
 url.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

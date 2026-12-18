@@ -3,6 +3,7 @@
 use crate::shell::widgets::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, ParentElement, Stateful, Styled,
     TestSupportExt as _, Window, div, prelude::*, px,
@@ -83,8 +84,16 @@ pub(super) fn section(
         .when(form.width.is_none(), |card| card.w_full())
         .rounded(ui(12.))
         .border_1()
-        .border_color(colors.card)
-        .bg(colors.fill)
+        .border_color(if cx.theme().is_dark() {
+            colors.card
+        } else {
+            colors.choice_border.opacity(0.7)
+        })
+        .bg(if cx.theme().is_dark() {
+            colors.fill
+        } else {
+            colors.card
+        })
         .pt(px(above))
         .px(ui(PAD))
         .pb(px(form.bottom))
@@ -312,8 +321,6 @@ pub(super) const SEGMENT_REST: f32 = 11.;
 /// How a button stands out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Emphasis {
-    /// The main thing to do on a tab, in the accent color.
-    Primary,
     /// A button on a framed fill.
     Normal,
     /// A button with a frame and nothing behind it.
@@ -321,8 +328,6 @@ pub(super) enum Emphasis {
     /// A button on a fill a little lighter than the card's, in a frame that
     /// stands out more than a quiet one's.
     Outline,
-    /// A button in the colors of what it says, as the banner around it does.
-    Tone(Tone),
 }
 
 impl Emphasis {
@@ -331,7 +336,6 @@ impl Emphasis {
     fn colors(self, cx: &App) -> (Option<Hsla>, Option<Hsla>, Hsla) {
         let colors = settings_colors(cx);
         match self {
-            Self::Primary => (Some(colors.accent), None, colors.on_accent),
             Self::Normal => (
                 Some(colors.button_fill),
                 Some(colors.button_border),
@@ -343,7 +347,6 @@ impl Emphasis {
                 Some(colors.outline_border),
                 colors.label,
             ),
-            Self::Tone(tone) => (Some(tone.fill), Some(tone.border), tone.text),
         }
     }
 }
@@ -455,19 +458,6 @@ pub(super) fn dot(tone: Tone) -> Div {
         .flex_shrink_0()
         .rounded_full()
         .bg(tone.text)
-}
-
-/// What state something is in, said plainly and plainly held: a dot in the
-/// color of the tone and a bold line after it, with nothing around them.
-pub(super) fn status(tone: Tone, text: &str, cx: &App) -> Div {
-    let colors = settings_colors(cx);
-    div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(ui(8.))
-        .child(dot(tone))
-        .child(line(text, 13., FontWeight::SEMIBOLD, colors.text))
 }
 
 /// A field to choose from: its current value and a chevron.

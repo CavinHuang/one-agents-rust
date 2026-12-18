@@ -98,6 +98,29 @@ fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<Element
     .unwrap();
 }
 
+// A setting can move below the fold when earlier sections change height.
+// Scroll the normal pane by the measured distance, rather than clicking
+// a clipped element (which can dismiss the dialog by landing outside).
+fn click_in_sections(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
+    let id = id.into();
+    let distance = cx
+        .update_window(window, |_, w, c| {
+            draw(w, c);
+            let pane = w.find("settings-sections").bounds();
+            let control = w.find(id.clone()).bounds();
+            if control.top() < pane.top() || control.bottom() > pane.bottom() {
+                (control.center().y - pane.center().y).as_f32()
+            } else {
+                0.
+            }
+        })
+        .unwrap();
+    if distance != 0. {
+        scroll(cx, window, distance);
+    }
+    click(cx, window, id);
+}
+
 /// Show `tab` of the settings.
 fn show(cx: &mut TestAppContext, window: AnyWindowHandle, tab: Tab) {
     click(cx, window, self::tab(tab as u64));
@@ -304,6 +327,8 @@ fn the_tabs_switch_what_is_shown_and_start_the_sections_from_the_top(cx: &mut Te
         in_settings(cx, &shell, |settings| settings.tab()),
         Tab::Agents
     );
+    assert_eq!(in_settings(cx, &shell, |settings| settings.offset()), 0.);
+    scroll(cx, window.into(), 5000.);
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
         assert!(window.try_find("settings-reset").is_none());
@@ -397,7 +422,7 @@ fn the_scenes_change_the_backdrop_and_the_still_switch_freezes_it(cx: &mut TestA
     let first = shows(cx, &shell, |shell| shell.backdrop().preset());
     assert_ne!(first, Preset::Starfall);
 
-    click(
+    click_in_sections(
         cx,
         window.into(),
         numbered("settings-scene", Preset::Starfall as usize),
@@ -409,7 +434,7 @@ fn the_scenes_change_the_backdrop_and_the_still_switch_freezes_it(cx: &mut TestA
     assert_eq!(prefs(cx, &shell).scene, Preset::Starfall);
 
     // The chip for no scene at all is one of them.
-    click(
+    click_in_sections(
         cx,
         window.into(),
         numbered("settings-scene", Preset::Off as usize),
@@ -421,9 +446,9 @@ fn the_scenes_change_the_backdrop_and_the_still_switch_freezes_it(cx: &mut TestA
 
     // The switch keeps the frame that is showing, and lets it go again.
     let still = shows(cx, &shell, |shell| shell.backdrop().eco());
-    click(cx, window.into(), "settings-still");
+    click_in_sections(cx, window.into(), "settings-still");
     assert_eq!(shows(cx, &shell, |shell| shell.backdrop().eco()), !still);
-    click(cx, window.into(), "settings-still");
+    click_in_sections(cx, window.into(), "settings-still");
     assert_eq!(shows(cx, &shell, |shell| shell.backdrop().eco()), still);
 }
 
@@ -611,12 +636,12 @@ fn the_way_back_to_the_defaults_touches_the_looks_and_nothing_else(cx: &mut Test
     click(cx, window.into(), "settings-step-more");
     click(cx, window.into(), "settings-step-more");
     show(cx, window.into(), Tab::Appearance);
-    click(
+    click_in_sections(
         cx,
         window.into(),
         numbered("settings-scene", Preset::Bokeh as usize),
     );
-    click(cx, window.into(), "settings-still");
+    click_in_sections(cx, window.into(), "settings-still");
     assert_eq!(prefs(cx, &shell).font_size, 20);
     assert_eq!(prefs(cx, &shell).scene, Preset::Bokeh);
 
@@ -684,12 +709,8 @@ fn appearance_and_connection_previews_respond_without_leaving_the_workspace(
         click(cx, window.into(), id);
         click(cx, window.into(), "settings-feedback");
     }
-    click(cx, window.into(), "settings-permissions-details");
-    scroll(cx, window.into(), 5000.);
     click(cx, window.into(), "permission-notify");
     click(cx, window.into(), "settings-feedback");
-    click(cx, window.into(), "settings-permissions-details");
-    scroll(cx, window.into(), 5000.);
     for id in ["settings-diagnostics", "settings-onboarding"] {
         click(cx, window.into(), id);
         assert!(!up(cx, &shell));
@@ -711,16 +732,14 @@ fn appearance_and_connection_previews_respond_without_leaving_the_workspace(
     show(cx, window.into(), Tab::Agents);
     click(cx, window.into(), "settings-agents-recheck");
     click(cx, window.into(), "settings-feedback");
-    for (kind, index) in [
-        ("settings-agents-account", 1),
-        ("settings-agents-account", 3),
-        ("settings-agents-import", 3),
-    ] {
-        click(cx, window.into(), numbered(kind, index));
-        assert!(up(cx, &shell));
-        click(cx, window.into(), "cancel-account");
-    }
-    click(cx, window.into(), "settings-agents-connect");
+    click(cx, window.into(), numbered("settings-agents-account", 1));
+    assert!(up(cx, &shell));
+    // A previously configured, but missing, tool may be selected in the
+    // existing account workflow without advertising an action in its status row.
+    click(cx, window.into(), numbered("account-tool", 3));
+    click(cx, window.into(), "cancel-account");
+    show(cx, window.into(), Tab::System);
+    click(cx, window.into(), "settings-onboarding");
     assert!(!up(cx, &shell));
     click(cx, window.into(), "skip-guide");
     assert_eq!(shows(cx, &shell, |s| s.route()), Route::Workspace);
@@ -732,7 +751,7 @@ fn the_agents_tab_lists_what_was_found_of_each_agent(cx: &mut TestAppContext) {
     let (window, shell) = support::open_shell(cx, DESKTOP);
     open(cx, window.into());
 
-    // The column counts the agents that are installed, over all of them.
+    // The sidebar and toolbar distinguish installed from synced.
     let installed = onerust_ui::placeholder::detections()
         .iter()
         .filter(|found| matches!(found, Detection::Installed { .. }))
@@ -741,7 +760,7 @@ fn the_agents_tab_lists_what_was_found_of_each_agent(cx: &mut TestAppContext) {
         draw(window, cx);
         assert_eq!(
             window.find("settings-tally").label(),
-            Some(format!("{installed}/{installed} agents ready").as_str())
+            Some(format!("{}/{installed} agents ready", installed - 1).as_str())
         );
     })
     .unwrap();
@@ -758,7 +777,15 @@ fn the_agents_tab_lists_what_was_found_of_each_agent(cx: &mut TestAppContext) {
         // A row for each agent, named for it, as wide as the sections, under
         // the toolbar and over the line that says when they were last looked
         // for.
-        let toolbar = window.find("settings-agents-connect").bounds();
+        let toolbar = window.find("settings-agents-recheck").bounds();
+        assert_eq!(
+            window.find("settings-agents-status").label(),
+            Some("2 synced · 1 pending")
+        );
+        assert_eq!(
+            window.find(numbered("settings-agent-status", 1)).label(),
+            Some("Pending")
+        );
         let footer = window.find("settings-agents-footer").bounds();
         let sections = window.find("settings-sections").bounds();
         let mut previous = toolbar.bottom().as_f32();
@@ -767,6 +794,33 @@ fn the_agents_tab_lists_what_was_found_of_each_agent(cx: &mut TestAppContext) {
             assert_eq!(row.label(), Some(name.as_str()));
             let bounds = row.bounds();
             assert!(bounds.origin.y.as_f32() > previous);
+            assert!(near(
+                bounds.size.height.as_f32(),
+                if index < installed { 46. } else { 36. }
+            ));
+            if index >= installed {
+                assert_eq!(
+                    window
+                        .find(numbered("settings-agent-status", index))
+                        .label(),
+                    Some("Not installed")
+                );
+                assert!(
+                    window
+                        .try_find(numbered("settings-agents-account", index))
+                        .is_none()
+                );
+                assert!(
+                    window
+                        .try_find(numbered("settings-agents-repair", index))
+                        .is_none()
+                );
+                assert!(
+                    window
+                        .try_find(numbered("settings-agents-import", index))
+                        .is_none()
+                );
+            }
             assert!(near(
                 bounds.right().as_f32(),
                 sections.right().as_f32() - 23.4
@@ -778,6 +832,10 @@ fn the_agents_tab_lists_what_was_found_of_each_agent(cx: &mut TestAppContext) {
             previous = bounds.bottom().as_f32();
         }
         assert!(footer.origin.y.as_f32() > previous);
+        assert!(
+            footer.bottom() <= sections.bottom(),
+            "the nine rows and backup link fit without scrolling at standard scale"
+        );
         assert!(
             window
                 .try_find(numbered("settings-agent", agents.len()))
@@ -890,6 +948,8 @@ fn plugin_panels_return_to_the_source_tab_without_changing_the_proxy(cx: &mut Te
     open(cx, w);
     show(cx, w, Tab::Proxy);
     click(cx, w, numbered("settings-proxy", Proxy::Off as usize));
+    show(cx, w, Tab::Plugins);
+    click(cx, w, "settings-wechat-preview");
     for (origin, id) in [
         (Tab::Proxy, "settings-proxy-ip"),
         (Tab::Plugins, "settings-wechat"),
@@ -926,21 +986,21 @@ fn appearance_preview_switches_family_and_resets_only_its_own_controls(cx: &mut 
     assert_eq!(prefs(cx, &shell).theme, FIRST_LIGHT);
     click(cx, w, numbered("settings-mode", 2));
     assert!(prefs(cx, &shell).theme < FIRST_LIGHT);
-    click(cx, w, numbered("settings-scene", Preset::Rainy as usize));
-    scroll(cx, w, 5000.);
-    click(cx, w, numbered("settings-rain", 4));
-    click(cx, w, numbered("settings-lightning", 0));
-    click(cx, w, "settings-ansi");
-    click(cx, w, "settings-per-screen");
+    click_in_sections(cx, w, numbered("settings-scene", Preset::Rainy as usize));
+    click_in_sections(cx, w, numbered("settings-rain", 4));
+    click_in_sections(cx, w, numbered("settings-lightning", 0));
+    click_in_sections(cx, w, "settings-ansi");
+    click_in_sections(cx, w, "settings-terminal-contrast");
+    click_in_sections(cx, w, "settings-per-screen");
     let sample = prefs(cx, &shell).preview;
     assert_eq!((sample.rain, sample.lightning), (4, 0));
-    assert!(sample.per_screen && !sample.ansi);
+    assert!(sample.per_screen && sample.ansi && !sample.terminal_contrast);
     show(cx, w, Tab::General);
     click(cx, w, "settings-external-images");
     show(cx, w, Tab::Appearance);
     click(cx, w, "settings-reset");
     let after = prefs(cx, &shell).preview;
-    assert!(after.external_images && after.ansi && !after.per_screen);
+    assert!(after.external_images && !after.ansi && after.terminal_contrast && !after.per_screen);
     assert_eq!((after.rain, after.lightning), (2, 1));
 }
 
@@ -955,8 +1015,8 @@ fn six_tabs_and_plugin_actions_are_reachable_at_the_largest_scale(cx: &mut TestA
     assert_eq!(prefs(cx, &shell).scale.factor(), 1.2);
     for (pane, id) in [
         (Tab::Proxy, "settings-proxy-ip"),
-        (Tab::System, "settings-permissions-details"),
-        (Tab::Plugins, "settings-wechat"),
+        (Tab::System, "permission-notify"),
+        (Tab::Plugins, "settings-wechat-preview"),
         (Tab::Plugins, "settings-plugin-ip"),
     ] {
         show(cx, w, pane);
@@ -1047,9 +1107,7 @@ fn setup_failure_proxy_retry_and_cancel_do_not_install_software(cx: &mut TestApp
     show(cx, w, Tab::System);
     click(cx, w, "settings-onboarding");
     click(cx, w, "guide-theme-next");
-    click(cx, w, "panel-confirm");
-    click(cx, w, numbered("guide-path", 0));
-    click(cx, w, numbered("guide-install", 3));
+    click(cx, w, numbered("install", 3));
     click(cx, w, "install-confirm");
     click(cx, w, "cancel-install");
     click(cx, w, "continue-install");
@@ -1070,6 +1128,7 @@ fn setup_failure_proxy_retry_and_cancel_do_not_install_software(cx: &mut TestApp
     click(cx, w, "status-toggle");
     click(cx, w, "status-back");
     click(cx, w, "panel-confirm");
+    click(cx, w, numbered("guide-path", 0));
     click(cx, w, numbered("choose-agent", 3));
     click(cx, w, "panel-confirm");
     assert_eq!(shows(cx, &shell, |s| s.data().projects.len()), 1);
@@ -1091,15 +1150,20 @@ fn guide_shell_recent_directory_and_install_back_preserve_workspace(cx: &mut Tes
     let (window, shell) = support::open_shell(cx, MINIMUM);
     let w = window.into();
     open(cx, w);
-    show(cx, w, Tab::Agents);
-    click(cx, w, "settings-agents-connect");
+    show(cx, w, Tab::System);
+    click(cx, w, "settings-onboarding");
     click(cx, w, "guide-theme-next");
     click(cx, w, "guide-shell");
     click(cx, w, numbered("guide-path", 0));
-    click(cx, w, numbered("guide-install", 4));
-    click(cx, w, "install-back");
-    click(cx, w, "panel-confirm");
+    cx.update_window(w, |_, window, c| {
+        draw(window, c);
+        assert!(window.find(numbered("choose-agent", SHELL)).visible());
+        assert!(window.try_find(numbered("choose-agent", 4)).is_none());
+    })
+    .unwrap();
     click(cx, w, "guide-back");
+    click(cx, w, numbered("install", 4));
+    click(cx, w, "install-back");
     click(cx, w, "guide-shell");
     click(cx, w, "panel-confirm");
     cx.update(|c| {
@@ -1204,4 +1268,122 @@ fn failed_update_can_return_from_proxy_and_retry(cx: &mut TestAppContext) {
         .advance_clock(std::time::Duration::from_secs(4));
     cx.run_until_parked();
     click(cx, w, "restart-preview");
+}
+
+#[gpui_kit::test]
+fn plugin_preview_switches_do_not_enable_network_and_survive_appearance_reset(
+    cx: &mut TestAppContext,
+) {
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, MINIMUM);
+    let w = window.into();
+    open(cx, w);
+    show(cx, w, Tab::Plugins);
+    cx.update_window(w, |_, w, c| {
+        draw(w, c);
+        assert!(w.find("settings-wechat-preview").visible());
+        assert!(w.try_find("settings-wechat").is_none());
+        assert!(w.find("settings-plugin-ip").visible());
+    })
+    .unwrap();
+    click(cx, w, "settings-wechat-preview");
+    click(cx, w, "settings-ip-preview");
+    cx.update_window(w, |_, w, c| {
+        draw(w, c);
+        assert!(w.find("settings-wechat").visible());
+        assert!(w.find("settings-ip-preview").visible());
+        assert!(w.try_find("settings-plugin-ip").is_none());
+    })
+    .unwrap();
+    assert!(up(cx, &shell));
+    assert!(prefs(cx, &shell).preview.wechat && !prefs(cx, &shell).preview.ip);
+    show(cx, w, Tab::Appearance);
+    click(cx, w, "settings-reset");
+    assert!(prefs(cx, &shell).preview.wechat && !prefs(cx, &shell).preview.ip);
+}
+
+#[gpui_kit::test]
+fn system_permission_rows_and_maintenance_are_separate_without_expanding(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, MINIMUM);
+    let w = window.into();
+    open(cx, w);
+    show(cx, w, Tab::System);
+    cx.update_window(w, |_, w, c| {
+        draw(w, c);
+        let permissions = w.find("permission-rows").bounds();
+        let maintenance = w.find("settings-maintenance").bounds();
+        assert!(permissions.bottom() < maintenance.origin.y);
+        for id in ["permission-notify", "permission-disk"] {
+            let action = w.find(id);
+            assert!(action.visible());
+            assert!(action.bounds().bottom() < permissions.bottom());
+        }
+        for id in [
+            "settings-diagnostics",
+            "settings-data-dir",
+            "settings-onboarding",
+        ] {
+            let action = w.find(id);
+            assert!(action.visible());
+            assert!(action.bounds().origin.y > maintenance.origin.y);
+            assert!(action.bounds().bottom() < maintenance.bottom());
+        }
+        assert!(w.try_find("settings-permissions-details").is_none());
+    })
+    .unwrap();
+    click(cx, w, "permission-disk");
+    assert!(up(cx, &shell));
+    click(cx, w, "settings-feedback");
+    click(cx, w, "settings-diagnostics-dir");
+    assert!(up(cx, &shell));
+    click(cx, w, "settings-feedback");
+}
+
+#[gpui_kit::test]
+fn connected_display_samples_are_independent_and_never_change_workspace_prefs(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::DisplayId;
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, DESKTOP);
+    let other = DisplayId::new(402);
+    cx.simulate_display_added(other, None);
+    open(cx, window.into());
+    cx.update_window(window.into(), |_, w, c| {
+        let original = shell.read(c).prefs();
+        w.click("settings-per-screen", c);
+        assert!(w.find(numbered("settings-display", 0)).visible());
+        assert!(w.find(numbered("settings-display", 1)).visible());
+        w.click(numbered("settings-display", 1), c);
+        w.click(numbered("settings-display-theme", 14), c);
+        w.click(numbered("settings-display-scale", 3), c);
+        assert_eq!(
+            w.find("settings-display-sample").label(),
+            Some("Paper · 120%")
+        );
+        assert_eq!(shell.read(c).prefs().theme, original.theme);
+        assert_eq!(shell.read(c).prefs().scale, original.scale);
+        w.click(numbered("settings-display", 0), c);
+        assert_ne!(
+            w.find("settings-display-sample").label(),
+            Some("Paper · 120%")
+        );
+        w.click(numbered("settings-display", 1), c);
+        assert_eq!(
+            w.find("settings-display-sample").label(),
+            Some("Paper · 120%")
+        );
+    })
+    .unwrap();
+    cx.simulate_display_removed(other);
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert!(w.try_find(numbered("settings-display", 1)).is_none());
+        assert_ne!(
+            w.find("settings-display-sample").label(),
+            Some("Paper · 120%")
+        );
+    })
+    .unwrap();
 }

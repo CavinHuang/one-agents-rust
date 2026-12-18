@@ -13,7 +13,8 @@ use onerust_ui::{
 use support::DESKTOP;
 
 // Launch, workspace, scenes, locales, connections, and application actions.
-const NON_THEME_COMMANDS: usize = 55;
+const EXTRA_WORKSPACE_COMMANDS: u64 = if cfg!(windows) { 11 } else { 8 };
+const NON_THEME_COMMANDS: usize = 68 + EXTRA_WORKSPACE_COMMANDS as usize;
 const COMMAND_COUNT: usize = NON_THEME_COMMANDS + THEMES.len();
 const LAST_COMMAND: u64 = (COMMAND_COUNT - 1) as u64;
 
@@ -167,13 +168,34 @@ fn the_palette_lists_what_the_shell_can_do_group_by_group(cx: &mut TestAppContex
             assert_eq!(window.find(heading(index as u64)).label(), Some(*name));
         }
         assert_eq!(window.find(item(0)).label(), Some("Start Antigravity"));
-        assert_eq!(window.find(item(5)).label(), Some("Start Shell"));
-        assert_eq!(window.find(item(8)).label(), Some("Open the dashboard"));
-        assert_eq!(window.find(item(13)).label(), Some("Open the settings"));
-        assert_eq!(window.find(item(31)).label(), Some("Freeze the scene"));
+        assert_eq!(window.find(item(5)).label(), Some("Start MiniMax Code"));
+        assert_eq!(window.find(item(6)).label(), Some("Start ZCode"));
+        assert_eq!(window.find(item(7)).label(), Some("Start Qoder"));
+        assert_eq!(window.find(item(8)).label(), Some("Start TRAE"));
+        assert_eq!(window.find(item(9)).label(), Some("Start Shell"));
+        assert_eq!(window.find(item(12)).label(), Some("Open the dashboard"));
+        assert_eq!(window.find(item(18)).label(), Some("Open the settings"));
+        assert_eq!(
+            window.find(item(37 + EXTRA_WORKSPACE_COMMANDS)).label(),
+            Some("Freeze the scene")
+        );
         assert!(window.try_find(item(COMMAND_COUNT as u64)).is_none());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn project_matrix_uses_its_own_palette_command_and_toggles_back(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = support::open_shell(cx, DESKTOP);
+    for expected in [Route::ProjectMatrix, Route::Workspace] {
+        open(cx, window.into());
+        cx.update_window(window.into(), |_, w, c| w.input("project live matrix", c))
+            .unwrap();
+        assert_eq!(highlighted(cx, &shell), Some(CommandId::ProjectMatrix));
+        press(cx, window.into(), "enter");
+        assert_eq!(shows(cx, &shell, |shell| shell.route()), expected);
+    }
 }
 
 #[gpui_kit::test]
@@ -184,10 +206,10 @@ fn the_commands_follow_the_shell_as_it_is(cx: &mut TestAppContext) {
     open(cx, window.into());
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
-        assert_eq!(window.find(item(10)).label(), Some("Hide the sidebar"));
-        assert_eq!(window.find(item(13)).label(), Some("Open the settings"));
+        assert_eq!(window.find(item(15)).label(), Some("Hide the sidebar"));
+        assert_eq!(window.find(item(18)).label(), Some("Open the settings"));
         assert_eq!(
-            window.find(item(26)).label(),
+            window.find(item(32 + EXTRA_WORKSPACE_COMMANDS)).label(),
             Some("Scene: Rain on the Glass")
         );
     })
@@ -204,7 +226,7 @@ fn the_commands_follow_the_shell_as_it_is(cx: &mut TestAppContext) {
     open(cx, window.into());
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
-        assert_eq!(window.find(item(10)).label(), Some("Show the sidebar"));
+        assert_eq!(window.find(item(15)).label(), Some("Show the sidebar"));
         // A plain surface has no frame to keep, and nothing names it.
         assert_eq!(
             window.find("palette-count").label(),
@@ -295,16 +317,16 @@ fn the_arrows_move_the_highlight_around_the_list_and_after_it_the_list_scrolls(
     })
     .unwrap();
 
-    // Three more steps cross a group's name to the ninth command, whose
+    // Seven more steps cross a group's name to the dashboard command, whose
     // bottom is under the window: the list moves down by the difference.
-    press(cx, window.into(), "down down down");
+    press(cx, window.into(), "down down down down down down down");
     assert_eq!(highlighted(cx, &shell), Some(CommandId::Dashboard));
     cx.update_window(window.into(), |_, window, cx| {
         draw(window, cx);
         let list = window.find("palette-list").bounds();
-        let ninth = window.find(item(8)).bounds();
-        assert!(near(ninth.bottom().as_f32(), list.bottom().as_f32()));
-        assert!(near(ninth.size.height.as_f32(), 39.25));
+        let dashboard = window.find(item(12)).bounds();
+        assert!(near(dashboard.bottom().as_f32(), list.bottom().as_f32()));
+        assert!(near(dashboard.size.height.as_f32(), 39.25));
     })
     .unwrap();
 }
@@ -352,7 +374,7 @@ fn a_click_outside_closes_the_palette_and_a_click_on_a_command_runs_it(cx: &mut 
 
     open(cx, window.into());
     cx.simulate_input(window.into(), "dashboard");
-    cx.update_window(window.into(), |_, window, cx| window.click(item(8), cx))
+    cx.update_window(window.into(), |_, window, cx| window.click(item(12), cx))
         .unwrap();
     assert!(shows(cx, &shell, |shell| shell.palette().is_none()));
     assert_eq!(shows(cx, &shell, |shell| shell.route()), Route::Dashboard);
@@ -507,7 +529,7 @@ fn the_keys_switch_the_sidebar_and_the_views(cx: &mut TestAppContext) {
     press(cx, window.into(), "cmd-shift-m");
     assert_eq!(
         shows(cx, &shell, |shell| shell.route()),
-        Route::MissionControl
+        Route::ProjectMatrix
     );
 
     // They work with the palette up too.

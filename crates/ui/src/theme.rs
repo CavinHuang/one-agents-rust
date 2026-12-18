@@ -497,7 +497,7 @@ fn light_variant(s: &mut ShellColors, t: &mut SettingsColors, bg: Hsla, brand: H
     s.identity_arc = selected_border;
     s.identity_dash = border;
     s.identity_name = ink;
-    s.palette_fill = panel;
+    s.palette_fill = white;
     s.palette_border = border;
     s.palette_sheen = selected_border;
     s.palette_accent = brand;
@@ -548,9 +548,9 @@ fn light_variant(s: &mut ShellColors, t: &mut SettingsColors, bg: Hsla, brand: H
     s.quota_link = blue;
     s.quota_link_hover = brand;
 
-    t.fill = bg;
-    t.header = bg;
-    t.body = bg;
+    t.fill = control;
+    t.header = control;
+    t.body = control;
     t.frame = border;
     t.under = border;
     t.sheen = selected_border;
@@ -559,7 +559,7 @@ fn light_variant(s: &mut ShellColors, t: &mut SettingsColors, bg: Hsla, brand: H
     t.rule = border;
     t.rail = control;
     t.rail_head = control;
-    t.card = panel;
+    t.card = white;
     t.tile = border;
     t.choice_border = border;
     t.segment_border = selected_border;

@@ -1,11 +1,15 @@
 //! Sample usage ledger. Cards, charts, filters and drill-downs all use the same rows.
 use super::{workbench::*, *};
 use crate::shell::widgets::ui;
-use gpui_kit::{Div, Focusable as _, ScrollHandle, point, relative, rgb, rgba};
+use gpui_kit::{Div, Focusable as _, ScrollHandle, point, relative, rgb};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Dashboard {
+    pub(super) empty_ledger: bool,
+    pub(super) fail_next_refresh: bool,
+    refresh_failed: bool,
+
     period: usize,
     metric: usize,
     group: usize,
@@ -143,7 +147,9 @@ impl Dashboard {
     }
     fn records(&self) -> Vec<Record> {
         ledger()
-            .take(if self.progress > 0 {
+            .take(if self.empty_ledger {
+                0
+            } else if self.progress > 0 {
                 481 * self.progress / 100
             } else {
                 481
@@ -174,6 +180,8 @@ impl AppShell {
                 d.refresh += 1;
                 d.menu = None;
                 d.progress = 32;
+                d.refresh_failed = false;
+                let will_fail = std::mem::take(&mut d.fail_next_refresh);
                 let generation = d.refresh;
                 c.spawn(async move |this, c| {
                     let started = c.background_executor().now();
@@ -188,6 +196,9 @@ impl AppShell {
                                     return false;
                                 }
                                 s.ui.dashboard.progress = percent;
+                                if percent == 0 {
+                                    s.ui.dashboard.refresh_failed = will_fail;
+                                }
                                 c.notify();
                                 true
                             })
@@ -269,6 +280,41 @@ pub(super) fn render(s: &mut AppShell, width: f32, w: &mut Window, c: &mut Ctx) 
         .pb(ui(40.))
         .gap(ui(20.))
         .child(toolbar(d, total, c))
+        .when(d.refresh_failed, |v| {
+            v.child(
+                row()
+                    .id("dashboard-sync-error")
+                    .test_support()
+                    .gap(ui(8.))
+                    .p(ui(10.))
+                    .rounded(ui(8.))
+                    .bg(shell_colors(c).menu_hover_fill)
+                    .child(
+                        surface_ink(
+                            tr("dashboard.sync_error_preview"),
+                            13.,
+                            shell_colors(c).lamp_stopped,
+                        )
+                        .flex_1(),
+                    )
+                    .child(surface_button(
+                        "dashboard-retry",
+                        tr("guide.retry"),
+                        true,
+                        c,
+                        |s, _, c| s.dashboard_key("r", c),
+                    )),
+            )
+        })
+        .when(d.empty_ledger, |v| {
+            v.child(
+                surface_frame(c)
+                    .id("dashboard-empty")
+                    .test_support()
+                    .p(ui(14.))
+                    .child(surface_title(c, tr("dashboard.empty_preview"), 14.)),
+            )
+        })
         .child(metrics(total, small, c))
         .child(heatmap(d, &annual, c));
     let pair = || {
@@ -284,7 +330,11 @@ pub(super) fn render(s: &mut AppShell, width: f32, w: &mut Window, c: &mut Ctx) 
                 .child(chart(d, &periods, hourly, c))
                 .child(breakdown(d, groups, c)),
         )
-        .child(pair().child(composition(total)).child(quota(&s.data.quota)))
+        .child(
+            pair()
+                .child(composition(total, c))
+                .child(quota(&s.data.quota, c)),
+        )
         .child(detail(d, rows, c));
     div()
         .id("dashboard")
@@ -294,7 +344,7 @@ pub(super) fn render(s: &mut AppShell, width: f32, w: &mut Window, c: &mut Ctx) 
         .track_scroll(&d.scroll)
         .when(d.progress > 0, |el| {
             el.child(
-                bar(d.progress as f32 / 100., 0xcca9ff, 2.)
+                bar(d.progress as f32 / 100., 0xcca9ff, 2., c)
                     .id("dashboard-sync")
                     .test_support(),
             )
@@ -328,33 +378,36 @@ fn toolbar(d: &Dashboard, total: Totals, c: &Ctx) -> Div {
             row()
                 .h(ui(32.))
                 .gap(ui(14.))
-                .child(bold("Dashboard.", 23.))
+                .child(surface_title(c, format!("{}.", tr("nav.dashboard")), 23.))
                 .child(
-                    muted(if d.progress > 0 {
-                        format!("●  {} {}%", tr("dashboard.syncing"), d.progress)
-                    } else {
-                        format!(
-                            "●  {} {}  ·  {}  ·  22:54:{:02}",
-                            total.count,
-                            tr("units.sessions_short"),
-                            tr("ui.sample"),
-                            (10 + d.refresh) % 60
-                        )
-                    })
+                    surface_caption(
+                        c,
+                        if d.progress > 0 {
+                            format!("●  {} {}%", tr("dashboard.syncing"), d.progress)
+                        } else {
+                            format!(
+                                "●  {} {}  ·  {}  ·  22:54:{:02}",
+                                total.count,
+                                tr("units.sessions_short"),
+                                tr("ui.sample"),
+                                (10 + d.refresh) % 60
+                            )
+                        },
+                    )
                     .px(ui(10.))
                     .py(ui(3.))
                     .rounded_full()
-                    .bg(rgba(0xffffff08)),
+                    .bg(shell_colors(c).kbd_fill),
                 )
                 .child(spacer())
-                .child(button(
+                .child(surface_button(
                     "coverage",
                     tr("extra.coverage"),
                     false,
                     c,
                     |s, w, c| s.show(Panel::Pricing, w, c),
                 ))
-                .child(button(
+                .child(surface_button(
                     "usage-refresh",
                     tr("ui.refresh"),
                     false,
@@ -367,7 +420,7 @@ fn toolbar(d: &Dashboard, total: Totals, c: &Ctx) -> Div {
                 .flex_wrap()
                 .gap(ui(5.))
                 .border_b_1()
-                .border_color(rgba(0xffffff19))
+                .border_color(shell_colors(c).menu_rule)
                 .pb(ui(5.))
                 .children(periods.iter().enumerate().map(|(i, name)| {
                     click(
@@ -375,12 +428,16 @@ fn toolbar(d: &Dashboard, total: Totals, c: &Ctx) -> Div {
                             .h(ui(32.))
                             .px(ui(6.))
                             .when(d.period == i && d.day.is_none(), |v| {
-                                v.border_b_2().border_color(rgb(0xc8aaff))
+                                v.border_b_2().border_color(c.theme().accent)
                             })
-                            .child(txt(
+                            .child(surface_ink(
                                 *name,
                                 13.,
-                                if d.period == i { 0xffffff } else { 0xb8bac7 },
+                                if d.period == i {
+                                    c.theme().foreground
+                                } else {
+                                    shell_colors(c).secondary_text
+                                },
                             )),
                         ("period", i),
                         c,
@@ -390,7 +447,7 @@ fn toolbar(d: &Dashboard, total: Totals, c: &Ctx) -> Div {
                 .child(spacer())
                 .children((0..3).map(|i| {
                     let f = d.filters[i];
-                    button(
+                    surface_button(
                         ("usage-filter", i),
                         format!("{}  ﹀", if f == 0 { all[i] } else { options[i][f - 1] }),
                         d.menu == Some(i) || f > 0,
@@ -409,7 +466,7 @@ fn toolbar(d: &Dashboard, total: Totals, c: &Ctx) -> Div {
                         .chain(options[i].iter().copied())
                         .enumerate()
                         .map(|(j, name)| {
-                            button(
+                            surface_button(
                                 ("filter-option", j),
                                 name,
                                 d.filters[i] == j,
@@ -429,9 +486,12 @@ fn toolbar(d: &Dashboard, total: Totals, c: &Ctx) -> Div {
             row()
                 .h(ui(22.))
                 .gap(ui(10.))
-                .child(muted(format!("{title}  ·  2026-12-10   ·   UTC+08:00")))
+                .child(surface_caption(
+                    c,
+                    format!("{title}  ·  2026-12-10   ·   UTC+08:00"),
+                ))
                 .when(d.day.is_some() || d.filters != [0; 3], |v| {
-                    v.child(button(
+                    v.child(surface_button(
                         "reset-filters",
                         tr("ui.reset"),
                         false,
@@ -444,7 +504,7 @@ fn toolbar(d: &Dashboard, total: Totals, c: &Ctx) -> Div {
                     ))
                 })
                 .child(spacer())
-                .child(muted(tr("dashboard.shortcuts")).truncate()),
+                .child(surface_caption(c, tr("dashboard.shortcuts")).truncate()),
         )
 }
 fn metrics(t: Totals, small: bool, c: &Ctx) -> Div {
@@ -476,7 +536,7 @@ fn metrics(t: Totals, small: bool, c: &Ctx) -> Div {
     ];
     row()
         .border_y_1()
-        .border_color(rgba(0xffffff19))
+        .border_color(shell_colors(c).menu_rule)
         .h(ui(150.))
         .children(
             data.into_iter()
@@ -490,10 +550,12 @@ fn metrics(t: Totals, small: bool, c: &Ctx) -> Div {
                             .h_full()
                             .py(ui(16.))
                             .px(px(if small { 7. } else { 16. }))
-                            .when(i > 0, |v| v.border_l_1().border_color(rgba(0xffffff17)))
-                            .child(muted(name).truncate())
+                            .when(i > 0, |v| {
+                                v.border_l_1().border_color(shell_colors(c).menu_rule)
+                            })
+                            .child(surface_caption(c, name).truncate())
                             .child(
-                                txt(
+                                surface_ink(
                                     value,
                                     if small {
                                         19.
@@ -502,7 +564,11 @@ fn metrics(t: Totals, small: bool, c: &Ctx) -> Div {
                                     } else {
                                         31.
                                     },
-                                    if i == 1 { 0xffad75 } else { 0xfafafa },
+                                    if i == 1 {
+                                        shell_colors(c).stat_cpu
+                                    } else {
+                                        c.theme().foreground
+                                    },
                                 )
                                 .font_weight(gpui_kit::FontWeight::BOLD)
                                 .truncate(),
@@ -522,9 +588,9 @@ fn metrics(t: Totals, small: bool, c: &Ctx) -> Div {
                                 ))
                             })
                             .when(i == 3, |v| {
-                                v.child(bar(if t.count > 0 { 0.943 } else { 0. }, 0xa0caf8, 5.))
+                                v.child(bar(if t.count > 0 { 0.943 } else { 0. }, 0xa0caf8, 5., c))
                             })
-                            .child(muted(note).truncate());
+                            .child(surface_caption(c, note).truncate());
                     if i < 3 {
                         click(card, ("metric-card", i), c, move |s, _, _| {
                             s.ui.dashboard.metric = i
@@ -536,25 +602,33 @@ fn metrics(t: Totals, small: bool, c: &Ctx) -> Div {
         )
 }
 fn heatmap(d: &Dashboard, year: &[Totals], c: &Ctx) -> Div {
-    let colors = [0x313340, 0x40475b, 0x515f76, 0x7189a9, 0xa5cefc];
-    frame()
+    let colors = if c.theme().is_dark() {
+        [0x313340, 0x40475b, 0x515f76, 0x7189a9, 0xa5cefc]
+    } else {
+        [0xeee9e0, 0xd7e0df, 0xaabec6, 0x6a8ba2, 0x386584]
+    };
+    surface_frame(c)
         .p(ui(20.))
         .gap(ui(6.))
         .child(
             row()
                 .gap(ui(8.))
-                .child(bold(tr("ui.daily_activity"), 14.))
-                .child(muted(tr("ui.select_a_date_for_hourly_usage")))
+                .child(surface_title(c, tr("ui.daily_activity"), 14.))
+                .child(
+                    surface_caption(c, tr("dashboard.coverage_key"))
+                        .min_w_0()
+                        .truncate(),
+                )
                 .child(spacer())
-                .child(muted(tr("ui.less")))
+                .child(surface_caption(c, tr("ui.less")))
                 .children(colors.map(|v| div().size(ui(10.)).rounded(ui(2.)).bg(rgb(v))))
-                .child(muted(tr("ui.more"))),
+                .child(surface_caption(c, tr("ui.more"))),
         )
         .child(
             row().ml(ui(30.)).justify_between().children(
                 "Dec Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
                     .split_whitespace()
-                    .map(muted),
+                    .map(|month| surface_caption(c, month)),
             ),
         )
         .child(
@@ -564,7 +638,10 @@ fn heatmap(d: &Dashboard, year: &[Totals], c: &Ctx) -> Div {
                     row()
                         .gap(ui(3.))
                         .h(ui(13.))
-                        .child(txt(ch.to_string(), 10., 0xacafbd).w(px(25.)))
+                        .child(
+                            surface_ink(ch.to_string(), 10., shell_colors(c).secondary_text)
+                                .w(px(25.)),
+                        )
                         .children((0..53).map(|x| {
                             let cell = div().flex_1().h_full().rounded(ui(2.));
                             let Some(age) = 368usize.checked_sub(x * 7 + y).filter(|i| *i < 365)
@@ -577,19 +654,62 @@ fn heatmap(d: &Dashboard, year: &[Totals], c: &Ctx) -> Div {
                             } else {
                                 1 + (t.tokens / 26.).min(3.) as usize
                             };
+                            // These dates are sample coverage labels, independent of any
+                            // current Agent, project, clock, or user logs.
+                            let missing =
+                                !d.empty_ledger && t.count == 0 && age > 120 && age % 19 == 3;
+                            let partial = !d.empty_ledger && t.count > 0 && age % 7 == 0;
+                            let line = shell_colors(c).secondary_text.opacity(0.34);
                             interactive(
-                                cell.bg(rgb(colors[level])).when(d.day == Some(age), |el| {
-                                    el.border_1().border_color(rgb(0xffffff))
-                                }),
+                                cell.relative()
+                                    .bg(rgb(colors[level]))
+                                    .when(missing, |el| {
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .rounded(ui(2.))
+                                                .id(("heat-missing", age))
+                                                .test_support()
+                                                .overflow_hidden()
+                                                .flex()
+                                                .justify_center()
+                                                .items_center()
+                                                .child(surface_ink("╱", 10., line)),
+                                        )
+                                    })
+                                    .when(partial, |el| {
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .right(ui(3.))
+                                                .bottom(ui(2.))
+                                                .id(("heat-partial", age))
+                                                .test_support()
+                                                .size(ui(3.))
+                                                .rounded_full()
+                                                .bg(c.theme().foreground),
+                                        )
+                                    })
+                                    .when(d.day == Some(age), |el| {
+                                        el.border_1().border_color(c.theme().foreground)
+                                    }),
                                 ("heat", age),
                                 c,
                                 Some(format!(
-                                    "{}   ·   {}   ·   ${:.2}   ·   {} {}",
+                                    "{}   ·   {}   ·   ${:.2}   ·   {} {}{}",
                                     date(age),
                                     amount(t.tokens),
                                     t.cost,
                                     t.count,
-                                    tr("units.sessions")
+                                    tr("units.sessions"),
+                                    if missing {
+                                        format!(" · {}", tr("dashboard.missing_preview"))
+                                    } else if partial {
+                                        format!(" · {}", tr("dashboard.partial_preview"))
+                                    } else {
+                                        String::new()
+                                    }
                                 )),
                                 move |s, _, _| s.ui.dashboard.select(age),
                             )
@@ -597,12 +717,12 @@ fn heatmap(d: &Dashboard, year: &[Totals], c: &Ctx) -> Div {
                 })),
         )
 }
-fn bar(frac: f32, hex: u32, h: f32) -> Div {
+fn bar(frac: f32, hex: u32, h: f32, c: &Ctx) -> Div {
     div()
         .w_full()
         .h(px(h))
         .rounded_full()
-        .bg(rgb(0x3d3e50))
+        .bg(shell_colors(c).kbd_fill)
         .child(
             div()
                 .h_full()
@@ -620,7 +740,7 @@ fn chart(d: &Dashboard, periods: &[Totals], hourly: bool, c: &Ctx) -> Div {
         .iter()
         .enumerate()
         .filter(|(_, t)| hourly || periods.len() < 100 || t.count > 0);
-    frame()
+    surface_frame(c)
         .flex_grow(1.)
         .flex_basis(relative(0.57))
         .min_w_0()
@@ -633,7 +753,8 @@ fn chart(d: &Dashboard, periods: &[Totals], hourly: bool, c: &Ctx) -> Div {
                 .gap(ui(4.))
                 .child(
                     col()
-                        .child(bold(
+                        .child(surface_title(
+                            c,
                             if hourly {
                                 tr("ui.hourly_usage")
                             } else {
@@ -641,7 +762,7 @@ fn chart(d: &Dashboard, periods: &[Totals], hourly: bool, c: &Ctx) -> Div {
                             },
                             14.,
                         ))
-                        .child(muted(tr("ui.select_a_bar_for_details"))),
+                        .child(surface_caption(c, tr("ui.select_a_bar_for_details"))),
                 )
                 .child(spacer())
                 .children(
@@ -649,12 +770,12 @@ fn chart(d: &Dashboard, periods: &[Totals], hourly: bool, c: &Ctx) -> Div {
                         .into_iter()
                         .enumerate()
                         .map(|(i, v)| {
-                            button(("metric", i), v, d.metric == i, c, move |s, _, _| {
+                            surface_button(("metric", i), v, d.metric == i, c, move |s, _, _| {
                                 s.ui.dashboard.metric = i
                             })
                         }),
                 )
-                .child(button(
+                .child(surface_button(
                     "composition-link",
                     tr("ui.token_mix"),
                     false,
@@ -676,7 +797,7 @@ fn chart(d: &Dashboard, periods: &[Totals], hourly: bool, c: &Ctx) -> Div {
                     col().h_full().justify_between().children(
                         (0..4)
                             .rev()
-                            .map(|i| muted(format!("{:.1}", max * i as f64 / 3.))),
+                            .map(|i| surface_caption(c, format!("{:.1}", max * i as f64 / 3.))),
                     ),
                 )
                 .child(
@@ -727,7 +848,7 @@ fn breakdown(d: &Dashboard, groups: BTreeMap<&str, Totals>, c: &Ctx) -> Div {
     let mut groups = groups.into_iter().collect::<Vec<_>>();
     groups.sort_by(|a, b| b.1.tokens.total_cmp(&a.1.tokens));
     let peak = groups.first().map_or(1., |r| r.1.tokens);
-    frame()
+    surface_frame(c)
         .flex_grow(1.)
         .flex_basis(relative(0.41))
         .min_w_0()
@@ -742,14 +863,18 @@ fn breakdown(d: &Dashboard, groups: BTreeMap<&str, Totals>, c: &Ctx) -> Div {
                         .into_iter()
                         .enumerate()
                         .map(|(i, label)| {
-                            button(("group", i), label, d.group == i, c, move |s, _, _| {
+                            surface_button(("group", i), label, d.group == i, c, move |s, _, _| {
                                 s.ui.dashboard.group = i
                             })
                         }),
                 )
                 .child(spacer())
                 .child(click(
-                    txt(tr("dashboard.view_models"), 11., 0xc9a7f8),
+                    surface_ink(
+                        tr("dashboard.view_models"),
+                        11.,
+                        shell_colors(c).menu_accent,
+                    ),
                     "models-link",
                     c,
                     |s, _, _| {
@@ -765,25 +890,31 @@ fn breakdown(d: &Dashboard, groups: BTreeMap<&str, Totals>, c: &Ctx) -> Div {
                 .gap(ui(6.))
                 .child(
                     row()
-                        .child(txt(format!("◈  {name}"), 12.5, 0xeaeaf4))
+                        .child(surface_title(c, format!("◈  {name}"), 12.5))
                         .child(spacer())
-                        .child(muted(format!("{}  ·  ${:.2}", amount(v.tokens), v.cost))),
+                        .child(surface_caption(
+                            c,
+                            format!("{}  ·  ${:.2}", amount(v.tokens), v.cost),
+                        )),
                 )
-                .child(bar((v.tokens / peak) as f32, COLORS[i], 5.))
+                .child(bar((v.tokens / peak) as f32, COLORS[i], 5., c))
         }))
 }
-fn composition(t: Totals) -> Div {
-    frame()
+fn composition(t: Totals, c: &Ctx) -> Div {
+    surface_frame(c)
         .flex_1()
         .p(ui(20.))
         .gap(ui(13.))
         .child(
             row()
-                .child(bold(tr("ui.token_mix"), 14.))
+                .child(surface_title(c, tr("ui.token_mix"), 14.))
                 .child(spacer())
-                .child(muted(format!("{}   94.3%", tr("dashboard.cache")))),
+                .child(surface_caption(
+                    c,
+                    format!("{}   94.3%", tr("dashboard.cache")),
+                )),
         )
-        .child(bar(0.057, 0xcaa6fa, 14.).bg(rgb(0x7d6998)))
+        .child(bar(0.057, 0xcaa6fa, 14., c).bg(rgb(0x7d6998)))
         .children(
             [
                 tr("ui.input"),
@@ -799,25 +930,25 @@ fn composition(t: Totals) -> Div {
                 row()
                     .gap(ui(9.))
                     .child(div().size(ui(9.)).rounded(ui(2.)).bg(rgb(COLORS[i])))
-                    .child(muted(name))
+                    .child(surface_caption(c, name))
                     .child(spacer())
-                    .child(muted(format!(
-                        "{}   ({p:.1}%)",
-                        amount(t.tokens * p / 100.)
-                    )))
+                    .child(surface_caption(
+                        c,
+                        format!("{}   ({p:.1}%)", amount(t.tokens * p / 100.)),
+                    ))
             }),
         )
 }
-fn quota(q: &placeholder::Quota) -> Div {
-    frame()
+fn quota(q: &placeholder::Quota, c: &Ctx) -> Div {
+    surface_frame(c)
         .flex_1()
         .p(ui(20.))
         .gap(ui(18.))
         .child(
             row()
-                .child(bold(tr("ui.account_quota"), 14.))
+                .child(surface_title(c, tr("ui.account_quota"), 14.))
                 .child(spacer())
-                .child(muted(tr("ui.current_snapshot"))),
+                .child(surface_caption(c, tr("ui.current_snapshot"))),
         )
         .children(
             [
@@ -831,20 +962,26 @@ fn quota(q: &placeholder::Quota) -> Div {
                     .gap(ui(6.))
                     .child(
                         row()
-                            .child(bold(name, 12.))
+                            .child(surface_title(c, name, 12.))
                             .child(spacer())
-                            .child(muted(format!(
-                                "{} {}",
-                                tr("ui.left"),
-                                left.map_or("—".into(), |v| format!("{v}%"))
-                            ))),
+                            .child(surface_caption(
+                                c,
+                                format!(
+                                    "{} {}",
+                                    tr("ui.left"),
+                                    left.map_or("—".into(), |v| format!("{v}%"))
+                                ),
+                            )),
                     )
-                    .child(bar(used as f32 / 100., 0xfffb87, 7.))
-                    .child(muted(format!(
-                        "{} {used}%    ·    {}",
-                        tr("ui.used"),
-                        if used > 0 { &q.resets_at } else { "—" }
-                    )))
+                    .child(bar(used as f32 / 100., 0xfffb87, 7., c))
+                    .child(surface_caption(
+                        c,
+                        format!(
+                            "{} {used}%    ·    {}",
+                            tr("ui.used"),
+                            if used > 0 { &q.resets_at } else { "—" }
+                        ),
+                    ))
             }),
         )
 }
@@ -879,7 +1016,7 @@ fn detail(d: &Dashboard, records: Vec<Record>, c: &Ctx) -> Div {
         list.reverse()
     }
     let count = list.len();
-    frame()
+    surface_frame(c)
         .p(ui(20.))
         .gap(ui(10.))
         .child(
@@ -891,22 +1028,22 @@ fn detail(d: &Dashboard, records: Vec<Record>, c: &Ctx) -> Div {
                         .into_iter()
                         .enumerate()
                         .map(|(i, text)| {
-                            button(("detail", i), text, d.detail == i, c, move |s, _, _| {
+                            surface_button(("detail", i), text, d.detail == i, c, move |s, _, _| {
                                 let d = &mut s.ui.dashboard;
                                 d.detail = i;
                                 d.expanded = None
                             })
                         }),
                 )
-                .child(muted(count.to_string()))
+                .child(surface_caption(c, count.to_string()))
                 .child(spacer())
                 .child(
-                    frame()
+                    surface_frame(c)
                         .w(px(210.))
                         .px(ui(9.))
                         .child(search.render().cleanable(true)),
                 )
-                .child(button(
+                .child(surface_button(
                     "usage-sort",
                     if d.by_size {
                         "↓ Tokens"
@@ -923,13 +1060,23 @@ fn detail(d: &Dashboard, records: Vec<Record>, c: &Ctx) -> Div {
                 )),
         )
         .when(count == 0, |v| {
-            v.child(muted(tr("ui.no_matching_records"))).child(button(
-                "empty-reset",
-                tr("extra.reset"),
-                false,
-                c,
-                |s, _, _| s.ui.dashboard = Default::default(),
-            ))
+            v.child(surface_caption(c, tr("ui.no_matching_records")))
+                .child(surface_button(
+                    "empty-reset",
+                    tr("extra.reset"),
+                    false,
+                    c,
+                    |s, w, c| {
+                        let d = &mut s.ui.dashboard;
+                        d.range(0);
+                        d.filters = [0; 3];
+                        d.by_size = false;
+                        d.limit = 0;
+                        if let Some(field) = d.search.as_ref() {
+                            field.input.update(c, |i, c| i.set_value("", w, c));
+                        }
+                    },
+                ))
         })
         .children(
             list.into_iter()
@@ -941,27 +1088,41 @@ fn detail(d: &Dashboard, records: Vec<Record>, c: &Ctx) -> Div {
                         .py(ui(14.))
                         .gap(ui(6.))
                         .border_t_1()
-                        .border_color(rgba(0xffffff14))
+                        .border_color(shell_colors(c).menu_rule)
                         .child(
                             row()
                                 .gap(ui(10.))
-                                .child(txt(if open { "⌄" } else { "›" }, 15., 0xcfb4fa))
-                                .child(bold(if d.detail == 0 { name } else { key.clone() }, 13.))
+                                .child(surface_ink(
+                                    if open { "⌄" } else { "›" },
+                                    15.,
+                                    shell_colors(c).menu_icon,
+                                ))
+                                .child(surface_title(
+                                    c,
+                                    if d.detail == 0 { name } else { key.clone() },
+                                    13.,
+                                ))
                                 .child(spacer())
-                                .child(bold(amount(v.tokens), 13.))
+                                .child(surface_title(c, amount(v.tokens), 13.))
                                 .child(txt(format!("${:.3}", v.cost), 12., 0xffac7e)),
                         )
-                        .child(muted(format!("      {key}    ·    {} req", v.count * 90)))
+                        .child(surface_caption(
+                            c,
+                            format!("      {key}    ·    {} req", v.count * 90),
+                        ))
                         .when(open, |el| {
-                            el.child(muted(format!(
-                                "      {} {}   ·   {} {}   ·   {} {}",
-                                tr("ui.input"),
-                                amount(v.tokens * 0.057),
-                                tr("dashboard.cache"),
-                                amount(v.tokens * 0.94),
-                                tr("ui.output"),
-                                amount(v.tokens * 0.003)
-                            )))
+                            el.child(surface_caption(
+                                c,
+                                format!(
+                                    "      {} {}   ·   {} {}   ·   {} {}",
+                                    tr("ui.input"),
+                                    amount(v.tokens * 0.057),
+                                    tr("dashboard.cache"),
+                                    amount(v.tokens * 0.94),
+                                    tr("ui.output"),
+                                    amount(v.tokens * 0.003)
+                                ),
+                            ))
                         });
                     click(item, ("record", i), c, move |s, _, _| {
                         s.ui.dashboard.expanded = (!open).then_some(i)
@@ -969,7 +1130,7 @@ fn detail(d: &Dashboard, records: Vec<Record>, c: &Ctx) -> Div {
                 }),
         )
         .when(count > 12 + d.limit, |el| {
-            el.child(button(
+            el.child(surface_button(
                 "more-usage",
                 tr("ui.load_more"),
                 false,

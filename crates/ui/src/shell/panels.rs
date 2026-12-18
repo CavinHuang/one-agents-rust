@@ -25,24 +25,38 @@ pub(super) fn render(s: &AppShell, w: &Window, c: &Ctx) -> Option<AnyElement> {
                     && s.ui.option != 2 =>
             {
                 dim = true;
-                onboarding::render(s, c)
+                onboarding::render(s, w, c)
             }
             Companion(companion::Page::Menu) => companion::main_menu(
                 s,
-                body.left(px(9.))
-                    .top(ui(42.))
-                    .w(ui(335.))
+                body.left(px(56.))
+                    .top(px(title_bar::HEIGHT + 4.))
+                    .w(ui(companion::MENU_WIDTH))
                     .p(ui(10.))
                     .max_h(px(height - 66.)),
                 c,
             ),
-            Project => project(
-                s,
-                body.w(px(368.))
-                    .left(px(side + 10.))
-                    .top(px(172f32.min(height - 435.))),
-                c,
-            ),
+            #[cfg(windows)]
+            DisplayChooser(placement) => {
+                dim = true;
+                screens::render(placement, w, c)
+            }
+            PromptSearch => {
+                dim = true;
+                prompt_search::render(s, width, height, c)
+            }
+            Project => {
+                let scale = s.prefs.scale.factor();
+                let pane = 368. * scale;
+                project(
+                    s,
+                    body.w(px(pane.min(width - 16.)))
+                        .left(px((side + 10.).min((width - pane - 8.).max(8.))))
+                        .top(px((208. * scale).min((height - 327. * scale).max(45.))))
+                        .max_h(px(height - 54.)),
+                    c,
+                )
+            }
             Wheel(i) => {
                 dim = true;
                 wheel(s, i, width, height, c)
@@ -216,36 +230,69 @@ pub(super) fn render(s: &AppShell, w: &Window, c: &Ctx) -> Option<AnyElement> {
             _ => {
                 dim = true;
                 let body = body
+                    .when(uses_themed_dialog(p), |body| {
+                        body.border_color(shell_colors(c).menu_border)
+                            .bg(c.theme().background)
+                    })
                     .relative()
                     .w(px(476.))
                     .max_h(px(height - 30.))
                     .p(ui(22.))
                     .gap(ui(14.));
-                dialog(s, p, body, c)
+                dialog(s, p, body, w, c)
             }
         };
         let outside = |s: &mut AppShell, _: &MouseDownEvent, w: &mut Window, c: &mut Ctx| {
             c.stop_propagation();
-            s.cancel_panel(w, c)
+            if s.ui.panel == Some(Companion(companion::Page::Menu)) {
+                s.dismiss(w, c)
+            } else {
+                s.cancel_panel(w, c)
+            }
         };
+        let is_main_menu = p == Companion(companion::Page::Menu);
         layer = layer
             .flex()
             .items_center()
             .justify_center()
-            .when(dim, |el| el.bg(rgba(0x08091677)))
-            .on_mouse_down(MouseButton::Left, c.listener(outside))
-            .on_mouse_down(MouseButton::Right, c.listener(outside))
+            .when(dim, |el| el.bg(widgets::modal_veil(c)))
+            .when(is_main_menu, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(MouseButton::Left, c.listener(outside))
+                        .on_mouse_down(MouseButton::Right, c.listener(outside)),
+                )
+            })
+            .when(!is_main_menu, |el| {
+                el.on_mouse_down(MouseButton::Left, c.listener(outside))
+                    .on_mouse_down(MouseButton::Right, c.listener(outside))
+            })
             .child(
                 body.id("workbench-panel")
                     .when(
                         matches!(p, Companion(companion::Page::Menu))
-                            || (dim && !matches!(p, Wheel(_) | ImagePreview(..) | Rename)),
+                            || (dim
+                                && !matches!(
+                                    p,
+                                    Wheel(_) | ImagePreview(..) | Rename | PromptSearch
+                                )),
                         |el| el.overflow_y_scroll(),
                     )
                     .test_support()
-                    .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                    .on_mouse_down(MouseButton::Right, |_, _, c| c.stop_propagation()),
+                    .when(is_main_menu, |el| el.occlude())
+                    .when(!is_main_menu, |el| {
+                        el.on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .on_mouse_down(MouseButton::Right, |_, _, c| c.stop_propagation())
+                    }),
             );
+        if p == Companion(companion::Page::Menu)
+            && s.ui.quick_keys_open
+            && let Some(keys) = companion::quick_keys(s, w, c)
+        {
+            layer = layer.child(keys);
+        }
     }
     if let Some(message) = &s.ui.message {
         layer = layer.child(click(
@@ -304,7 +351,7 @@ fn primary(title: impl Into<String>, c: &Ctx) -> AnyElement {
 fn agents(s: &AppShell, c: &Ctx) -> Div {
     let review = s.ui.panel == Some(Review);
     let flow = matches!(s.ui.panel, Some(Review | Handoff));
-    row().gap(ui(5.)).children(
+    row().gap(ui(5.)).flex_wrap().children(
         s.data
             .agents
             .iter()
@@ -315,6 +362,7 @@ fn agents(s: &AppShell, c: &Ctx) -> Div {
                 let enabled = s.ui.installed[i];
                 let card = col()
                     .flex_1()
+                    .min_w(ui(48.))
                     .items_center()
                     .justify_center()
                     .gap(ui(4.))
@@ -326,11 +374,7 @@ fn agents(s: &AppShell, c: &Ctx) -> Div {
                         el.border_color(rgb(0xb891e5)).bg(rgba(0xc9a7f82e))
                     })
                     .child(widgets::agent_mark(a, 16.))
-                    .child(txt(
-                        ["Agy", "Codex", "Claude", "Kimi", "Grok", "Shell"][i],
-                        10.,
-                        0xdddded,
-                    ));
+                    .child(txt(widgets::agent_short_name(a), 10., 0xdddded));
                 if !enabled && s.ui.panel == Some(Guide) {
                     return interactive(
                         card.opacity(0.55),
@@ -358,98 +402,306 @@ fn project(s: &AppShell, body: Div, c: &Ctx) -> Div {
     } else {
         tr("ui.new_project")
     };
-    let name = &s.data.agents[s.ui.agent].name;
-    body.child(row().child(bold(title, 13.)).child(spacer()).child(click(
-        txt(
-            if open {
-                tr("ui.new_project")
+    let short = widgets::agent_short_name(&s.data.agents[s.ui.agent]);
+    let colors = shell_colors(c);
+    let theme = c.theme();
+    let caption = |value: &str| widgets::label(value, 11., FontWeight::NORMAL, colors.menu_icon);
+    let control = |value: &str, active| {
+        row()
+            .h(ui(24.))
+            .gap(ui(4.))
+            .px(ui(7.))
+            .rounded(ui(6.))
+            .bg(if active {
+                theme.primary.opacity(0.13)
             } else {
-                tr("ui.open_folder")
-            },
-            11.5,
-            0xcfaaf9,
-        ),
-        "open-existing",
-        c,
-        move |s, w, c| {
-            s.ui.option = if open { 0 } else { 3 };
-            s.ui.expanded = None;
-            if let Some(field) = &s.ui.field {
-                field.input.update(c, |i, c| {
-                    i.set_placeholder(
-                        if open {
-                            tr("ui.project_name_e_g_my_app")
-                        } else {
-                            tr("terminal.directory")
-                        },
-                        w,
-                        c,
-                    );
-                    i.focus(w, c);
-                    i.select_all(w, c)
-                });
-            }
-        },
-    )))
-    .child(input(s))
-    .when(!open, |v| {
-        v.child(
+                colors.kbd_fill
+            })
+            .child(widgets::label(value, 11., FontWeight::MEDIUM, colors.menu_text).truncate())
+    };
+    body.bg(colors.menu_fill)
+        .border_color(colors.menu_border)
+        .gap(ui(10.))
+        .child(
             row()
                 .gap(ui(8.))
-                .child(muted(tr("ui.location")))
-                .child(button(
-                    "locations",
-                    format!("{}  ﹀", locations()[s.ui.option]),
-                    false,
-                    c,
-                    |s, _, _| {
-                        s.ui.expanded = if s.ui.expanded.is_none() {
-                            Some(0)
+                .child(widgets::label(
+                    title,
+                    13.,
+                    FontWeight::SEMIBOLD,
+                    colors.menu_text,
+                ))
+                .child(spacer())
+                .child(click(
+                    widgets::label(
+                        if open {
+                            tr("ui.new_project")
                         } else {
-                            None
+                            tr("ui.open_folder")
+                        },
+                        11.5,
+                        FontWeight::MEDIUM,
+                        theme.primary,
+                    )
+                    .truncate(),
+                    "open-existing",
+                    c,
+                    move |s, w, c| {
+                        if cfg!(windows) && !open {
+                            s.choose_project_directory(w, c);
+                            return;
+                        }
+                        s.ui.option = if open { 0 } else { 3 };
+                        s.ui.expanded = None;
+                        s.ui.project_path_ready = false;
+                        if let Some(field) = &s.ui.field {
+                            field.input.update(c, |i, c| {
+                                i.set_placeholder(
+                                    if open {
+                                        tr("ui.project_name_e_g_my_app")
+                                    } else {
+                                        tr("terminal.directory")
+                                    },
+                                    w,
+                                    c,
+                                );
+                                i.focus(w, c);
+                                i.select_all(w, c)
+                            });
                         }
                     },
                 )),
         )
-    })
-    .when(open, |v| {
-        v.child(muted(tr("ui.enter_a_folder_path_or_select")))
-            .children(s.data.projects.iter().enumerate().take(3).map(|(i, p)| {
-                button(("recent-project", i), &p.path, false, c, move |s, _, c| {
-                    s.launch(i, s.ui.agent, c)
-                })
-            }))
-    })
-    .when(s.ui.expanded.is_some(), |v| {
-        v.child(
-            row()
-                .gap(ui(4.))
-                .children(locations().iter().enumerate().map(|(i, path)| {
-                    button(
-                        ("location", i),
-                        *path,
-                        s.ui.option == i,
-                        c,
-                        move |s, _, _| {
-                            s.ui.option = i;
-                            s.ui.expanded = None
-                        },
+        .when(!s.ui.project_path_ready, |el| {
+            el.child(
+                row()
+                    .h(ui(40.))
+                    .w_full()
+                    .px(ui(10.))
+                    .gap(ui(7.))
+                    .bg(theme.background)
+                    .rounded(ui(9.))
+                    .border_1()
+                    .border_color(theme.primary.opacity(0.55))
+                    .child(widgets::label("▱", 13., FontWeight::MEDIUM, theme.primary))
+                    .when_some(s.ui.field.as_ref(), |el, f| {
+                        el.child(f.render().text_size(ui(13.)))
+                    }),
+            )
+        })
+        .when(s.ui.project_path_ready, |el| {
+            let path = s.ui.field.as_ref().map(|f| f.text(c)).unwrap_or_default();
+            el.child(
+                row()
+                    .id("project-folder-ready")
+                    .aria_label(path.trim().to_owned())
+                    .test_support()
+                    .h(ui(52.))
+                    .w_full()
+                    .gap(ui(7.))
+                    .px(ui(10.))
+                    .bg(colors.kbd_fill)
+                    .rounded(ui(9.))
+                    .border_1()
+                    .border_color(colors.menu_rule)
+                    .child(widgets::label("▱", 15., FontWeight::MEDIUM, theme.primary))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                widgets::label(
+                                    path.trim_end_matches(['/', '\\'])
+                                        .rsplit(['/', '\\'])
+                                        .next()
+                                        .unwrap_or(""),
+                                    13.,
+                                    FontWeight::SEMIBOLD,
+                                    colors.menu_text,
+                                )
+                                .truncate(),
+                            )
+                            .child(caption(path.trim()).truncate()),
                     )
+                    .child(click(
+                        control(
+                            if Locale::current() == Locale::ZhCn {
+                                "更换…"
+                            } else {
+                                "Change…"
+                            },
+                            false,
+                        ),
+                        "project-change-folder",
+                        c,
+                        |s, w, c| {
+                            if cfg!(windows) {
+                                s.choose_project_directory(w, c);
+                                return;
+                            }
+                            s.ui.project_path_ready = false;
+                            if let Some(field) = &s.ui.field {
+                                field.input.update(c, |i, c| {
+                                    i.focus(w, c);
+                                    i.select_all(w, c);
+                                });
+                            }
+                        },
+                    )),
+            )
+        })
+        .when(!open, |v| {
+            v.child(
+                row()
+                    .gap(ui(6.))
+                    .child(caption(tr("ui.location")))
+                    .child(click(
+                        control(
+                            &format!("{}  ﹀", locations()[s.ui.option]),
+                            s.ui.expanded.is_some(),
+                        ),
+                        "locations",
+                        c,
+                        |s, _, _| {
+                            s.ui.expanded = if s.ui.expanded.is_none() {
+                                Some(0)
+                            } else {
+                                None
+                            }
+                        },
+                    )),
+            )
+        })
+        .when(open && !s.ui.project_path_ready, |v| {
+            v.child(caption(tr("ui.enter_a_folder_path_or_select")))
+                .child(row().flex_wrap().gap(ui(5.)).children(
+                    s.data.projects.iter().enumerate().take(3).map(|(i, p)| {
+                        click(
+                            control(&p.name, false),
+                            ("recent-project", i),
+                            c,
+                            move |s, w, c| {
+                                let path = s.data.projects[i].path.clone();
+                                if let Some(field) = &s.ui.field {
+                                    field
+                                        .input
+                                        .update(c, |input, c| input.set_value(path, w, c));
+                                }
+                                s.confirm(w, c);
+                            },
+                        )
+                    }),
+                ))
+        })
+        .when(!open && s.ui.expanded.is_some(), |v| {
+            v.child(
+                row()
+                    .gap(ui(4.))
+                    .flex_wrap()
+                    .children(locations().iter().enumerate().map(|(i, &path)| {
+                        click(
+                            control(path, s.ui.option == i),
+                            ("location", i),
+                            c,
+                            move |s, _, _| {
+                                s.ui.option = i;
+                                s.ui.expanded = None
+                            },
+                        )
+                    })),
+            )
+        })
+        .child(caption(tr("ui.launch_with")))
+        .child(
+            col()
+                .id("project-tools")
+                .test_support()
+                .gap(ui(5.))
+                .children(s.data.agents.chunks(5).enumerate().map(|(line, tools)| {
+                    row()
+                        .w_full()
+                        .gap(ui(5.))
+                        .children(tools.iter().enumerate().map(|(slot, a)| {
+                            let i = line * 5 + slot;
+                            let active = s.ui.agent == i;
+                            let enabled = s.ui.installed[i];
+                            let card = col()
+                                .min_w_0()
+                                .flex_1()
+                                .h(ui(44.))
+                                .items_center()
+                                .justify_center()
+                                .gap(ui(2.))
+                                .rounded(ui(8.))
+                                .border_1()
+                                .border_color(if active {
+                                    theme.primary
+                                } else {
+                                    colors.menu_rule
+                                })
+                                .bg(if active {
+                                    theme.primary.opacity(0.13)
+                                } else {
+                                    colors.kbd_fill
+                                })
+                                .opacity(if enabled { 1. } else { 0.42 })
+                                .child(widgets::agent_mark(a, 16.))
+                                .child(
+                                    widgets::label(
+                                        widgets::agent_short_name(a),
+                                        10.,
+                                        FontWeight::NORMAL,
+                                        colors.menu_text,
+                                    )
+                                    .truncate(),
+                                );
+                            if enabled {
+                                interactive(
+                                    card,
+                                    ("choose-agent", i),
+                                    c,
+                                    Some(a.name.clone()),
+                                    move |s, _, _| s.ui.agent = i,
+                                )
+                            } else {
+                                card.id(("project-agent-unavailable", i))
+                                    .test_support()
+                                    .aria_label(a.name.clone())
+                                    .into_any_element()
+                            }
+                        }))
                 })),
         )
-    })
-    .child(
-        row()
-            .child(muted(tr("ui.launch_with")))
-            .child(spacer())
-            .child(txt(
-                tr("ui.agy_recommended_quota_available"),
-                10.5,
-                0x92cfbf,
-            )),
-    )
-    .child(agents(s, c))
-    .child(primary(format!("{}  ·  {}    ↵", title, name), c))
+        .child(click(
+            row()
+                .w_full()
+                .h(ui(36.))
+                .justify_center()
+                .rounded(ui(8.))
+                .bg(theme.primary)
+                .child(
+                    widgets::label(
+                        &match (Locale::current(), open && !s.ui.project_path_ready) {
+                            (Locale::ZhCn, true) => "选定文件夹  ↵".into(),
+                            (Locale::ZhCn, false) => {
+                                format!(
+                                    "{}并用 {short} 开始  ↵",
+                                    if open { "打开" } else { "创建" }
+                                )
+                            }
+                            (_, true) => "Select folder  ↵".into(),
+                            (_, false) => format!("{title} · {short}  ↵"),
+                        },
+                        13.,
+                        FontWeight::SEMIBOLD,
+                        theme.primary_foreground,
+                    )
+                    .truncate(),
+                ),
+            "panel-confirm",
+            c,
+            AppShell::confirm,
+        ))
 }
 fn wheel(s: &AppShell, i: usize, width: f32, height: f32, c: &Ctx) -> Div {
     let (x, y) = s.ui.anchor;
@@ -488,7 +740,7 @@ fn wheel(s: &AppShell, i: usize, width: f32, height: f32, c: &Ctx) -> Div {
                 )),
         )
         .children(s.data.agents.iter().enumerate().map(|(j, a)| {
-            let angle = j as f32 * std::f32::consts::TAU / 6.;
+            let angle = j as f32 * std::f32::consts::TAU / s.data.agents.len().max(1) as f32;
             let installed = s.ui.installed[j];
             click(
                 row()
@@ -768,140 +1020,169 @@ fn prompts(s: &AppShell, body: Div, c: &Ctx) -> Div {
         return body.child(header("Prompts", c));
     };
     let n = current.prompts.len();
-    body.child(
-        col()
-            .p(ui(14.))
-            .gap(ui(7.))
-            .bg(rgba(0x5acaca0a))
-            .border_b_1()
-            .border_color(rgb(0x41414f))
-            .child(
-                row()
-                    .gap(ui(10.))
-                    .child(widgets::icon(
-                        gpui_kit::assets::IconName::RotateCcwClock,
-                        13.,
-                        color(0x7bdad8),
-                    ))
-                    .child(click(
-                        bold(format!("{}  ⌄", tr("menu.history")), 13.),
-                        "history-list",
-                        c,
-                        |s, w, c| s.show(HistoryList, w, c),
-                    ))
-                    .child(
-                        muted(n.to_string())
-                            .rounded_full()
-                            .px(ui(7.))
-                            .py(ui(2.))
-                            .bg(rgba(0xffffff12)),
-                    )
-                    .child(spacer())
-                    .child(click(muted("↻"), "refresh-prompts", c, |s, _, c| {
-                        s.ui.expanded = None;
-                        s.notice(tr("ui.sample_detection_refreshed"), c)
-                    }))
-                    .child(click(muted("✕"), "close-prompts", c, AppShell::dismiss)),
-            )
-            .child(
-                row()
-                    .child(muted(format!(
-                        "●  {}  ·  {}",
-                        current.agent.name,
-                        tr("ui.current_session")
-                    )))
-                    .child(spacer())
-                    .child(button(
-                        "session-id",
-                        format!("ID  #{}  ⧉", current.id + 1),
-                        false,
-                        c,
-                        |s, _, c| {
-                            if let Some(item) = s.data.focused_session() {
-                                copy((item.id + 1).to_string(), c);
-                                s.notice(tr("ui.copied"), c)
-                            }
-                        },
-                    )),
-            ),
-    )
-    .child(
-        col()
-            .id("prompt-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p(ui(20.))
-            .gap(ui(9.))
-            .when(n == 0, |v| {
-                v.child(muted(tr("ui.no_prompts_in_this_session_yet")).mt(ui(14.)))
-            })
-            .children(current.prompts.iter().enumerate().rev().map(|(i, v)| {
-                let text = v.clone();
-                let expanded = s.ui.expanded == Some(i);
-                frame()
-                    .group("prompt-row")
-                    .p(ui(10.))
-                    .gap(ui(6.))
-                    .child(click(
-                        txt(v, 13., 0xe8e6eb).when(!expanded, |el| el.truncate()),
-                        ("prompt", i),
-                        c,
-                        move |s, _, _| s.ui.expanded = (!expanded).then_some(i),
-                    ))
-                    .child(
-                        row()
-                            .when(!expanded, |v| {
-                                v.opacity(0.).group_hover("prompt-row", |el| el.opacity(1.))
-                            })
-                            .gap(ui(6.))
-                            .child(muted(format!("#{}", i + 1)))
-                            .child(spacer())
-                            .child(button(
-                                ("reuse", i),
-                                tr("ui.reuse"),
-                                false,
-                                c,
-                                move |s, w, c| {
-                                    if s.data.focused_session().is_some_and(|item| {
-                                        !item.draft.is_empty()
-                                            || !item.attachments.pending.is_empty()
-                                    }) {
-                                        s.show(Panel::ReplacePrompt(i), w, c)
-                                    } else {
-                                        s.reuse_prompt(i, false, w, c)
-                                    }
-                                },
-                            ))
-                            .child(button(
-                                ("copy", i),
-                                tr("ui.copy"),
-                                false,
-                                c,
-                                move |s, _, c| {
-                                    copy(text.clone(), c);
+    let colors = shell_colors(c);
+    body.bg(colors.palette_fill)
+        .border_color(colors.menu_border)
+        .child(
+            col()
+                .p(ui(14.))
+                .gap(ui(7.))
+                .bg(colors.kbd_fill)
+                .border_b_1()
+                .border_color(colors.menu_rule)
+                .child(
+                    row()
+                        .gap(ui(10.))
+                        .child(widgets::icon(
+                            gpui_kit::assets::IconName::RotateCcwClock,
+                            13.,
+                            colors.menu_icon,
+                        ))
+                        .child(click(
+                            surface_title(c, format!("{}  ⌄", tr("menu.history")), 13.),
+                            "history-list",
+                            c,
+                            |s, w, c| s.show(HistoryList, w, c),
+                        ))
+                        .child(
+                            surface_caption(c, n.to_string())
+                                .rounded_full()
+                                .px(ui(7.))
+                                .py(ui(2.))
+                                .bg(colors.kbd_fill),
+                        )
+                        .child(spacer())
+                        .child(click(
+                            surface_caption(c, "↻"),
+                            "refresh-prompts",
+                            c,
+                            |s, _, c| {
+                                s.ui.expanded = None;
+                                s.notice(tr("ui.sample_detection_refreshed"), c)
+                            },
+                        ))
+                        .child(click(
+                            surface_caption(c, "✕"),
+                            "close-prompts",
+                            c,
+                            AppShell::dismiss,
+                        )),
+                )
+                .child(
+                    row()
+                        .child(surface_caption(
+                            c,
+                            format!("●  {}  ·  {}", current.agent.name, tr("ui.current_session")),
+                        ))
+                        .child(spacer())
+                        .child(surface_button(
+                            "session-id",
+                            format!("ID  #{}  ⧉", current.id + 1),
+                            false,
+                            c,
+                            |s, _, c| {
+                                if let Some(item) = s.data.focused_session() {
+                                    copy((item.id + 1).to_string(), c);
                                     s.notice(tr("ui.copied"), c)
-                                },
-                            )),
-                    )
-            })),
-    )
-    .child(
-        row()
-            .h(ui(28.))
-            .px(ui(14.))
-            .border_t_1()
-            .border_color(rgb(0x41414f))
-            .child(muted(format!(
-                "{} {n}  ·  {}",
-                tr("ui.total"),
-                tr("ui.expand_hover_to_reuse_or_copy")
-            )))
-            .child(spacer())
-            .child(muted(shortcuts::HISTORY_KEY)),
+                                }
+                            },
+                        )),
+                ),
+        )
+        .child(
+            col()
+                .id("prompt-list")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(ui(20.))
+                .gap(ui(9.))
+                .when(n == 0, |v| {
+                    v.child(surface_caption(c, tr("ui.no_prompts_in_this_session_yet")).mt(ui(14.)))
+                })
+                .children(current.prompts.iter().enumerate().rev().map(|(i, v)| {
+                    let text = v.clone();
+                    let expanded = s.ui.expanded == Some(i);
+                    surface_frame(c)
+                        .bg(colors.kbd_fill)
+                        .group("prompt-row")
+                        .p(ui(10.))
+                        .gap(ui(6.))
+                        .child(click(
+                            surface_ink(v, 13., c.theme().foreground)
+                                .when(!expanded, |el| el.truncate()),
+                            ("prompt", i),
+                            c,
+                            move |s, _, _| s.ui.expanded = (!expanded).then_some(i),
+                        ))
+                        .child(
+                            row()
+                                .when(!expanded, |v| {
+                                    v.opacity(0.).group_hover("prompt-row", |el| el.opacity(1.))
+                                })
+                                .gap(ui(6.))
+                                .child(surface_caption(c, format!("#{}", i + 1)))
+                                .child(spacer())
+                                .child(surface_button(
+                                    ("reuse", i),
+                                    tr("ui.reuse"),
+                                    false,
+                                    c,
+                                    move |s, w, c| {
+                                        if s.data.focused_session().is_some_and(|item| {
+                                            !item.draft.is_empty()
+                                                || !item.attachments.pending.is_empty()
+                                        }) {
+                                            s.show(Panel::ReplacePrompt(i), w, c)
+                                        } else {
+                                            s.reuse_prompt(i, false, w, c)
+                                        }
+                                    },
+                                ))
+                                .child(surface_button(
+                                    ("copy", i),
+                                    tr("ui.copy"),
+                                    false,
+                                    c,
+                                    move |s, _, c| {
+                                        copy(text.clone(), c);
+                                        s.notice(tr("ui.copied"), c)
+                                    },
+                                )),
+                        )
+                })),
+        )
+        .child(
+            row()
+                .h(ui(28.))
+                .px(ui(14.))
+                .border_t_1()
+                .border_color(colors.menu_rule)
+                .child(surface_caption(
+                    c,
+                    format!(
+                        "{} {n}  ·  {}",
+                        tr("ui.total"),
+                        tr("ui.expand_hover_to_reuse_or_copy")
+                    ),
+                ))
+                .child(spacer())
+                .child(surface_caption(c, shortcuts::HISTORY_KEY)),
+        )
+}
+fn uses_themed_dialog(p: Panel) -> bool {
+    matches!(
+        p,
+        Pricing
+            | Companion(
+                companion::Page::WeChat
+                    | companion::Page::Ip
+                    | companion::Page::Logs
+                    | companion::Page::Notifications
+            )
     )
 }
-fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
+fn dialog(s: &AppShell, p: Panel, body: Div, w: &Window, c: &Ctx) -> Div {
     let title = match p {
         Companion(page) => page.title(),
         ReplacePrompt(_) => tr("companion.replace"),
@@ -909,7 +1190,6 @@ fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
         Link => tr("ui.external_link"),
         Paste => tr("ui.paste_multiple_lines"),
         Mode => tr("terminal.mode"),
-        Conflict(_) => tr("editor.conflict"),
         ClearHistory => tr("history.confirm"),
         Shortcuts => tr("ui.keyboard_shortcuts"),
 
@@ -924,7 +1204,6 @@ fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
         Connection(_) => tr("ui.setup_and_backups"),
         Diagnostics => tr("ui.diagnostics"),
         Update => tr("ui.check_for_updates"),
-        Telemetry => tr("extra.metrics"),
         HistoryList => tr("menu.history"),
         Pricing => tr("extra.coverage"),
         FileInfo => tr("ui.preview"),
@@ -932,7 +1211,20 @@ fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
         Samples => tr("extra.samples"),
         _ => unreachable!(),
     };
-    let body = body.child(header(title, c));
+    let heading = if uses_themed_dialog(p) {
+        row()
+            .child(surface_title(c, title, 14.))
+            .child(spacer())
+            .child(click(
+                surface_caption(c, "\u{00d7}").p(ui(4.)),
+                "panel-close",
+                c,
+                AppShell::cancel_panel,
+            ))
+    } else {
+        header(title, c)
+    };
+    let body = body.child(heading);
     match p {
         ReplacePrompt(index) => body.child(
             row()
@@ -961,13 +1253,11 @@ fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
                 )),
         ),
         Companion(page) => companion::render(page, s, body, c),
-        Telemetry => details::metrics(s, body, c),
         HistoryList => details::history(s, body, c),
         Pricing => details::pricing(body, c),
         FileInfo => files::info(s, body, c),
         DropBlocked => details::blocked(s, body, c),
         Samples => details::samples(s, body, c),
-        Conflict(exit) => files::conflict(s, body, exit, c),
         ClearHistory => body.child(muted(tr("history.clear_hint"))).child(
             row()
                 .gap(ui(9.))
@@ -1110,7 +1400,7 @@ fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
                 (shortcuts::FILES_KEY, tr("ui.project_files")),
                 (shortcuts::HISTORY_KEY, tr("menu.history")),
                 (shortcuts::DASHBOARD_KEY, tr("ui.dashboard")),
-                (shortcuts::OVERVIEW_KEY, tr("ui.mission_control")),
+                (shortcuts::OVERVIEW_KEY, tr("matrix.command")),
                 (
                     shortcuts::key("⌘ ↑ / ↓", "Ctrl+↑ / ↓"),
                     tr("ui.switch_session"),
@@ -1133,6 +1423,12 @@ fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
                 (shortcuts::key("⌘Q", "Ctrl+Q"), tr("ui.quit_onerust")),
             ])
             .chain(cfg!(windows).then_some(("Ctrl+Shift+R", tr("ui.rename_session"))))
+            .chain(
+                cfg!(windows).then_some((shortcuts::PROMPT_SEARCH_KEY, tr("prompt_search.title"))),
+            )
+            .chain(
+                cfg!(windows).then_some((shortcuts::UNREAD_KEY, tr("prompt_search.mark_unread"))),
+            )
             .map(|(key, text)| {
                 row()
                     .child(muted(text))
@@ -1185,7 +1481,7 @@ fn dialog(s: &AppShell, p: Panel, body: Div, c: &Ctx) -> Div {
                     s.confirm(w, c)
                 },
             )),
-        Guide => onboarding::render(s, c),
+        Guide => onboarding::render(s, w, c),
         Timeline => continuation::timeline(s, body, c),
         Recent => body
             .children(super::windows::list(c))

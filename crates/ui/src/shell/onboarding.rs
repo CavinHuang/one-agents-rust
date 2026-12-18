@@ -96,7 +96,7 @@ fn choice(
     )
 }
 
-pub(super) fn render(s: &AppShell, c: &Ctx) -> Div {
+pub(super) fn render(s: &AppShell, window: &Window, c: &Ctx) -> Div {
     let step = if s.ui.guide_theme {
         0
     } else if s.ui.option == 1 {
@@ -186,13 +186,13 @@ pub(super) fn render(s: &AppShell, c: &Ctx) -> Div {
             .w_full()
             .flex_shrink_0()
             .child(
-                gpui_kit::component::TitleBar::new()
+                row()
                     .h(ui(54.))
-                    .pl(px(0.))
-                    .pr(px(0.))
                     .bg(c.theme().background)
+                    .border_b_1()
                     .border_color(c.theme().border)
-                    .child(header.flex_1().min_w_0().border_b_0()),
+                    .child(header.flex_1().min_w_0().border_b_0())
+                    .child(super::title_bar::windows_controls(window, c)),
             )
             .into_any_element()
     } else {
@@ -463,15 +463,21 @@ fn mock_window(index: usize) -> Div {
 }
 
 fn dial(s: &AppShell, c: &Ctx, select: bool) -> Div {
-    let scale = 250.;
-    let positions = [
-        (-0.87f32, -0.5f32),
-        (0., -1.),
-        (0.87, -0.5),
-        (0.87, 0.5),
-        (0., 1.),
-        (-0.87, 0.5),
-    ];
+    let scale = 290.;
+    let choices = s
+        .data
+        .agents
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            if select {
+                *i == placeholder::SHELL || s.ui.installed[*i]
+            } else {
+                *i != placeholder::SHELL
+            }
+        })
+        .collect::<Vec<_>>();
+    let count = choices.len().max(1) as f32;
     let theme = c.theme();
     let center = s.data.agents.get(s.ui.agent);
     div()
@@ -480,10 +486,10 @@ fn dial(s: &AppShell, c: &Ctx, select: bool) -> Div {
         .flex_shrink_0()
         .child(
             div()
-                .size(ui(198.))
+                .size(ui(242.))
                 .absolute()
-                .top(ui(26.))
-                .left(ui(26.))
+                .top(ui(24.))
+                .left(ui(24.))
                 .rounded_full()
                 .border_1()
                 .border_color(theme.border)
@@ -491,10 +497,10 @@ fn dial(s: &AppShell, c: &Ctx, select: bool) -> Div {
         )
         .child(
             div()
-                .size(ui(136.))
+                .size(ui(159.))
                 .absolute()
-                .top(ui(57.))
-                .left(ui(57.))
+                .top(ui(65.5))
+                .left(ui(65.5))
                 .rounded_full()
                 .border_1()
                 .border_color(theme.border),
@@ -503,27 +509,39 @@ fn dial(s: &AppShell, c: &Ctx, select: bool) -> Div {
             col()
                 .size(ui(69.))
                 .absolute()
-                .top(ui(90.5))
-                .left(ui(90.5))
+                .top(ui(110.5))
+                .left(ui(110.5))
                 .justify_center()
                 .items_center()
                 .rounded_full()
                 .border_1()
                 .border_color(theme.primary)
                 .bg(theme.background)
-                .when_some(center, |v, a| {
-                    v.child(widgets::agent_mark(a, 22.))
-                        .child(text(&a.name, 9., theme.foreground))
+                .when(select, |v| {
+                    v.when_some(center, |v, a| {
+                        v.child(widgets::agent_mark(a, 22.)).child(text(
+                            widgets::agent_short_name(a),
+                            9.,
+                            theme.foreground,
+                        ))
+                    })
+                })
+                .when(!select, |v| {
+                    let installed = choices.iter().filter(|(i, _)| s.ui.installed[*i]).count();
+                    v.child(heading("❯", 23., c)).child(text(
+                        format!("{installed}/{}", choices.len()),
+                        10.,
+                        theme.primary,
+                    ))
                 }),
         )
         .children(
-            s.data
-                .agents
-                .iter()
-                .take(positions.len())
+            choices
+                .into_iter()
                 .enumerate()
-                .map(|(index, agent)| {
-                    let (dx, dy) = positions[index];
+                .map(|(slot, (index, agent))| {
+                    let angle = (slot as f32 / count - 0.25) * std::f32::consts::TAU;
+                    let (dy, dx) = angle.sin_cos();
                     let enabled = s.ui.installed[index] || index == placeholder::SHELL;
                     let active = s.ui.agent == index;
                     let tile = col()
@@ -541,20 +559,17 @@ fn dial(s: &AppShell, c: &Ctx, select: bool) -> Div {
                         })
                         .opacity(if enabled { 1. } else { 0.55 })
                         .child(widgets::agent_mark(agent, 16.))
-                        .child(text(&agent.name, 8.5, theme.foreground).truncate());
+                        .child(
+                            text(widgets::agent_short_name(agent), 8.5, theme.foreground)
+                                .truncate(),
+                        );
                     div()
                         .absolute()
-                        .left(ui(100. + dx * 100.))
-                        .top(ui(100. + dy * 100.))
-                        .child(if select && enabled {
+                        .left(ui(120. + dx * 119.))
+                        .top(ui(120. + dy * 119.))
+                        .child(if select {
                             click(tile, ("choose-agent", index), c, move |s, _, _| {
                                 s.ui.agent = index
-                            })
-                        } else if select {
-                            click(tile, ("guide-install", index), c, move |s, w, c| {
-                                s.ui.option = 0;
-                                s.request_install(index);
-                                s.focus.focus(w, c);
                             })
                         } else {
                             tile.into_any_element()
@@ -570,6 +585,11 @@ fn agents(s: &AppShell, c: &Ctx) -> Div {
         .filter(|which| **which)
         .count();
     let stage_notice = matches!(s.ui.stage, Stage::Ready(_));
+    let versions = placeholder::detections();
+    let pending = s.ui.installed[..placeholder::SHELL]
+        .iter()
+        .zip(s.ui.synced)
+        .position(|(installed, synced)| *installed && !synced);
     col().w_full().max_w(ui(914.)).child(
         row()
             .w_full()
@@ -606,61 +626,154 @@ fn agents(s: &AppShell, c: &Ctx) -> Div {
                     ))
                     .child(sub(tr("ui.preview_only_no_system_changes"), c))
                     .when(stage_notice, |body| body.child(sub(tr("guide.ready"), c)))
-                    .children(
-                        s.data
-                            .agents
-                            .iter()
-                            .take(placeholder::SHELL)
-                            .enumerate()
-                            .map(|(i, a)| {
-                                let ready = s.ui.installed[i];
-                                row()
-                                    .w_full()
-                                    .h(ui(38.))
-                                    .px(ui(8.))
-                                    .gap(ui(8.))
-                                    .border_1()
-                                    .rounded(ui(7.))
-                                    .border_color(c.theme().border)
-                                    .bg(c.theme().background)
-                                    .child(widgets::agent_mark(a, 16.))
-                                    .child(heading(&a.name, 13., c))
-                                    .child(spacer())
-                                    .when(ready, |el| {
-                                        el.child(choice(
-                                            ("guide-status", i),
-                                            if s.ui.synced[i] {
-                                                tr("settings.agents_synced")
+                    .child(
+                        div()
+                            .id("guide-tool-list")
+                            .test_support()
+                            .w_full()
+                            .max_h(ui(241.))
+                            .gap(ui(7.))
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scroll()
+                            .children(
+                                s.data
+                                    .agents
+                                    .iter()
+                                    .take(placeholder::SHELL)
+                                    .enumerate()
+                                    .filter(|(i, _)| s.ui.installed[*i])
+                                    .map(|(i, a)| {
+                                        let active = s.ui.agent == i;
+                                        let checked = s.ui.synced[i];
+                                        row()
+                                            .w_full()
+                                            .h(ui(42.))
+                                            .flex_shrink_0()
+                                            .px(ui(9.))
+                                            .gap(ui(8.))
+                                            .border_1()
+                                            .rounded(ui(8.))
+                                            .border_color(if active {
+                                                accent.opacity(0.55)
                                             } else {
-                                                tr("guide.unlinked")
-                                            },
-                                            false,
-                                            false,
-                                            c,
-                                            move |s, _, _| s.ui.stage = Stage::Status(i),
-                                        ))
-                                    })
-                                    .child(choice(
-                                        ("install", i),
-                                        if ready {
-                                            tr("ui.ready")
-                                        } else {
-                                            tr("ui.simulate_install")
-                                        },
-                                        s.ui.agent == i && ready,
-                                        false,
-                                        c,
-                                        move |s, _, _| {
-                                            if ready {
-                                                s.ui.agent = i;
-                                                s.ui.stage = Stage::Choose;
-                                            } else {
-                                                s.request_install(i);
-                                            }
-                                        },
-                                    ))
-                            }),
+                                                c.theme().border
+                                            })
+                                            .bg(c.theme().background)
+                                            .child(widgets::agent_mark(a, 16.))
+                                            .child(click(
+                                                heading(&a.name, 13., c),
+                                                ("install", i),
+                                                c,
+                                                move |s, _, _| {
+                                                    s.ui.agent = i;
+                                                    s.ui.stage = Stage::Choose;
+                                                },
+                                            ))
+                                            .child(
+                                                sub(
+                                                    match versions[i] {
+                                                        placeholder::Detection::Installed {
+                                                            version,
+                                                            ..
+                                                        } => version,
+                                                        _ => tr("ui.preview"),
+                                                    },
+                                                    c,
+                                                )
+                                                .truncate()
+                                                .min_w_0(),
+                                            )
+                                            .child(spacer())
+                                            .child(choice(
+                                                ("guide-status", i),
+                                                if checked {
+                                                    message(
+                                                        "Status light connected",
+                                                        "状态灯已连接",
+                                                        "狀態燈已連接",
+                                                    )
+                                                } else {
+                                                    tr("guide.unlinked")
+                                                },
+                                                checked,
+                                                false,
+                                                c,
+                                                move |s, _, _| s.ui.stage = Stage::Status(i),
+                                            ))
+                                    }),
+                            ),
                     )
+                    .when_some(pending, |panel, i| {
+                        panel.child(
+                            row()
+                                .p(ui(8.))
+                                .gap(ui(8.))
+                                .flex_wrap()
+                                .rounded(ui(8.))
+                                .border_1()
+                                .border_color(accent.opacity(0.25))
+                                .bg(c.theme().background)
+                                .child(sub(
+                                    message(
+                                        "A detected Agent needs a status light review",
+                                        "有已检测 Agent 的状态灯待检查",
+                                        "有已偵測 Agent 的狀態燈待檢查",
+                                    ),
+                                    c,
+                                ))
+                                .child(choice(
+                                    "guide-config-preview",
+                                    message(
+                                        "Preview configuration changes",
+                                        "查看模拟配置修改",
+                                        "查看模擬設定修改",
+                                    ),
+                                    false,
+                                    false,
+                                    c,
+                                    move |s, _, _| s.ui.stage = Stage::Status(i),
+                                )),
+                        )
+                    })
+                    .when(installed < placeholder::SHELL, |panel| {
+                        panel.child(
+                            row()
+                                .id("guide-install-list")
+                                .test_support()
+                                .gap(ui(5.))
+                                .flex_wrap()
+                                .child(sub(
+                                    message(
+                                        "Install more Agents",
+                                        "安装更多 Agent",
+                                        "安裝更多 Agent",
+                                    ),
+                                    c,
+                                ))
+                                .children(
+                                    s.data
+                                        .agents
+                                        .iter()
+                                        .take(placeholder::SHELL)
+                                        .enumerate()
+                                        .filter(|(i, _)| !s.ui.installed[*i])
+                                        .map(|(i, a)| {
+                                            choice(
+                                                ("install", i),
+                                                format!("+ {}", widgets::agent_short_name(a)),
+                                                false,
+                                                false,
+                                                c,
+                                                move |s, w, c| {
+                                                    s.request_install(i);
+                                                    s.focus.focus(w, c);
+                                                },
+                                            )
+                                        }),
+                                ),
+                        )
+                    })
                     .child(
                         row()
                             .gap(ui(6.))

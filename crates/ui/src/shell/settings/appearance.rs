@@ -5,8 +5,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
-    App, Context, Div, FontWeight, Hsla, ParentElement, Stateful, Styled, TestSupportExt as _, div,
-    prelude::*, px, white,
+    App, Context, Div, FontWeight, Hsla, ParentElement, Stateful, Styled, TestSupportExt as _,
+    Window, div, prelude::*, px, white,
 };
 use rust_i18n::t;
 
@@ -14,7 +14,7 @@ use super::{SECTION_GAP, Settings, controls, local};
 use crate::{
     shell::{
         backdrop::Preset,
-        prefs::{FIRST_LIGHT, FONTS, Scale, THEMES, apply_theme},
+        prefs::{DARK_PREVIEW_THEME, FIRST_LIGHT, FONTS, PAPER_THEME, Scale, THEMES, apply_theme},
         widgets::{icon, label},
     },
     theme::settings_colors,
@@ -28,9 +28,7 @@ const THEME_GAP: f32 = 10.;
 const PICTURE: f32 = 122.;
 const PICTURE_HEIGHT: f32 = 43.;
 
-/// A card of a scene: two side by side, with the room between two, across
-/// and down.
-const TILE: f32 = 172.;
+/// Height of a scene card; two cards sit side by side.
 const TILE_HEIGHT: f32 = 72.8;
 const TILE_ACROSS: f32 = 9.;
 const TILE_DOWN: f32 = 8.5;
@@ -78,17 +76,181 @@ const FONT_GAP: f32 = 8.;
 const SCALE_GAP: f32 = 0.;
 
 /// The tab's sections, one under another.
-pub(super) fn render(settings: &Settings, cx: &mut Context<Settings>) -> Div {
+pub(super) fn render(settings: &Settings, window: &Window, cx: &mut Context<Settings>) -> Div {
     div()
         .w_full()
         .flex()
         .flex_col()
         .items_start()
         .gap(ui(SECTION_GAP))
+        .child(display_scope(settings, window, cx))
         .child(themes(settings, cx))
         .child(controls::lower(scenes(settings, cx)))
         .child(controls::lower(previews(settings, cx)))
         .child(controls::lower(font(settings, cx)))
+}
+
+fn display_scope(settings: &Settings, window: &Window, cx: &mut Context<Settings>) -> Div {
+    use crate::shell::screens;
+    let displays = screens::catalog(window, cx);
+    let default_name = local([
+        "当前屏幕",
+        "Current display",
+        "目前螢幕",
+        "現在の画面",
+        "현재 화면",
+        "Pantalla actual",
+    ]);
+    let actual = displays.iter().find(|d| d.current);
+    let selected = settings
+        .preview_display
+        .and_then(|id| displays.iter().find(|d| d.id == id))
+        .or(actual)
+        .or_else(|| displays.first());
+    let screen = selected.map(|d| d.id);
+    let expanded = settings.prefs.preview.per_screen;
+    let colors = settings_colors(cx);
+    let title = local([
+        "按屏幕预览外观",
+        "Appearance preview by display",
+        "依螢幕預覽外觀",
+        "画面別の外観プレビュー",
+        "디스플레이별 모양 미리 보기",
+        "Vista previa por pantalla",
+    ]);
+    let hint = local([
+        "每块屏幕分别预览，不切换工作台主题，也不修改系统设置。",
+        "Each display has its own sample. It does not change the workspace theme or system settings.",
+        "每個螢幕獨立預覽，不切換工作台主題，也不修改系統設定。",
+        "画面ごとにプレビューします。作業領域やシステム設定は変更しません。",
+        "화면별로 미리 봅니다. 작업 공간 테마 또는 시스템 설정은 바뀌지 않습니다.",
+        "Cada pantalla tiene su muestra. No cambia el tema de trabajo ni los ajustes del sistema.",
+    ]);
+    let names = || div().flex().gap(ui(5.)).flex_wrap().min_w_0();
+    let item = |key, text: &str, chosen| {
+        controls::segment_border(
+            controls::choice(key, text, chosen, 26., 8., 11., cx),
+            chosen,
+            cx,
+        )
+    };
+    let header = div().w_full().flex().items_center().child(controls::action(
+        controls::button(
+            "settings-per-screen",
+            actual.map_or(default_name, |d| d.name.as_str()),
+            controls::Emphasis::Normal,
+            controls::face(26., 9., 11.),
+            Some(IconName::Monitor),
+            cx,
+        )
+        .aria_label(title),
+        cx.listener(|s, _, _, c| s.update(|p| p.preview.per_screen = !p.preview.per_screen, c)),
+    ));
+    let look = screens::look(screen, settings.prefs, cx);
+    let palette = |index: usize| {
+        let tag = controls::numbered("settings-display-theme", index);
+        controls::action(
+            item(tag, THEMES[index].0, look.theme == index),
+            cx.listener(move |s, _, _, c| {
+                if screen.is_none_or(|id| c.find_display(id).is_some()) {
+                    let previous = screens::look(screen, s.prefs, c);
+                    screens::set_look(
+                        screen,
+                        screens::Look {
+                            theme: index,
+                            ..previous
+                        },
+                        c,
+                    );
+                }
+                c.notify();
+            }),
+        )
+    };
+    let selected_theme = THEMES[look.theme];
+    let sample = div()
+        .id("settings-display-sample")
+        .test_support()
+        .aria_label(format!(
+            "{} · {:.0}%",
+            selected_theme.0,
+            look.scale.factor() * 100.
+        ))
+        .flex()
+        .items_center()
+        .gap(ui(9.))
+        .child(picture(look.theme, cx))
+        .child(controls::line(
+            selected_theme.0,
+            12.,
+            FontWeight::MEDIUM,
+            colors.text,
+        ))
+        .child(controls::line(
+            &format!("{:.0}%", look.scale.factor() * 100.),
+            11.,
+            FontWeight::NORMAL,
+            colors.muted,
+        ));
+    div()
+        .w_full()
+        .px(ui(9.))
+        .py(ui(4.))
+        .rounded(ui(6.))
+        .border_1()
+        .border_color(colors.choice_border)
+        .bg(colors.outline_fill)
+        .flex()
+        .flex_col()
+        .gap(ui(6.))
+        .child(header)
+        .when(expanded, |body| {
+            body.child(controls::line(
+                title,
+                12.,
+                FontWeight::SEMIBOLD,
+                colors.text,
+            ))
+            .child(controls::line(hint, 11., FontWeight::NORMAL, colors.muted))
+            .child(names().children(displays.iter().enumerate().map(|(i, d)| {
+                let id = d.id;
+                controls::action(
+                    item(
+                        controls::numbered("settings-display", i),
+                        &d.name,
+                        screen == Some(id),
+                    ),
+                    cx.listener(move |s, _, _, c| {
+                        s.preview_display = c.find_display(id).map(|d| d.id());
+                        c.notify();
+                    }),
+                )
+            })))
+            .child(
+                names()
+                    .child(palette(DARK_PREVIEW_THEME))
+                    .child(palette(PAPER_THEME)),
+            )
+            .child(
+                names().children(Scale::ALL.into_iter().enumerate().map(|(i, scale)| {
+                    controls::action(
+                        item(
+                            controls::numbered("settings-display-scale", i),
+                            &format!("{:.0}%", scale.factor() * 100.),
+                            look.scale == scale,
+                        ),
+                        cx.listener(move |s, _, _, c| {
+                            if screen.is_none_or(|id| c.find_display(id).is_some()) {
+                                let previous = screens::look(screen, s.prefs, c);
+                                screens::set_look(screen, screens::Look { scale, ..previous }, c);
+                            }
+                            c.notify();
+                        }),
+                    )
+                })),
+            )
+            .child(sample)
+        })
 }
 
 /// The themes, each on a card with a little picture of it and its name. The
@@ -141,9 +303,45 @@ fn themes(settings: &Settings, cx: &mut Context<Settings>) -> Div {
             after: 11.,
             bottom: controls::UNDER,
         },
-        controls::title_label(&t!("ui.themes"), cx).into_any_element(),
+        controls::title_label(
+            if light {
+                local([
+                    "浅色主题",
+                    "Light themes",
+                    "淺色主題",
+                    "ライトテーマ",
+                    "라이트 테마",
+                    "Temas claros",
+                ])
+            } else {
+                crate::shell::workbench::tr("settings.themes")
+            },
+            cx,
+        )
+        .into_any_element(),
         Some(selector.into_any_element()),
-        cards.into_any_element(),
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui(9.))
+            .child(controls::line(
+                local([
+                    "随系统切换时会保留上次选定的深色和浅色主题。",
+                    "System mode remembers the last light and dark themes.",
+                    "隨系統切換時會保留上次選定的深色和淺色主題。",
+                    "システムに従うモードは各配色を記憶します。",
+                    "시스템 모드는 직전 밝은 테마와 어두운 테마를 기억합니다.",
+                    "El modo del sistema recuerda cada tema claro y oscuro.",
+                ]),
+                11.,
+                FontWeight::NORMAL,
+                settings_colors(cx).muted,
+            ))
+            .child(cards)
+            .child(controls::rule(cx))
+            .child(terminal_colors(settings, cx))
+            .into_any_element(),
         cx,
     )
 }
@@ -311,7 +509,7 @@ fn picture(index: usize, cx: &App) -> Div {
 fn scenes(settings: &Settings, cx: &mut Context<Settings>) -> Div {
     let prefs = settings.prefs();
     let colors = settings_colors(cx);
-    let width = TILE * 2. + TILE_ACROSS + (controls::PAD + 1.) * 2.;
+
     let plain = controls::action(
         controls::choice(
             controls::numbered("settings-scene", Preset::Off as usize),
@@ -325,15 +523,17 @@ fn scenes(settings: &Settings, cx: &mut Context<Settings>) -> Div {
         cx.listener(|this, _, _, cx| this.choose_scene(Preset::Off, cx)),
     );
     let tiles = div()
+        .w_full()
         .flex()
-        .flex_wrap()
-        .gap_x(px(TILE_ACROSS))
-        .gap_y(px(TILE_DOWN))
-        .children(
-            SCENES
-                .iter()
-                .map(|preset| scene_tile(*preset, *preset == prefs.scene, cx)),
-        );
+        .flex_col()
+        .gap(px(TILE_DOWN))
+        .children(SCENES.chunks(2).map(|pair| {
+            div().w_full().flex().gap(px(TILE_ACROSS)).children(
+                pair.iter()
+                    .map(|preset| scene_tile(*preset, *preset == prefs.scene, cx)),
+            )
+        }));
+
     let still = div()
         .w_full()
         .mt(ui(OVER_STILL))
@@ -379,7 +579,7 @@ fn scenes(settings: &Settings, cx: &mut Context<Settings>) -> Div {
     controls::section(
         controls::Form {
             head: controls::Head::WithControl,
-            width: Some(width),
+            width: None,
             after: 12.,
             bottom: 0.,
         },
@@ -438,7 +638,8 @@ fn scene_tile(
         .id(controls::numbered("settings-scene", preset as usize))
         .test_support()
         .aria_label(name.clone())
-        .w(px(TILE))
+        .min_w_0()
+        .flex_1()
         .h(ui(TILE_HEIGHT))
         .flex_shrink_0()
         .relative()
@@ -508,6 +709,80 @@ fn scene_tile(
         .on_click(cx.listener(move |this, _, _, cx| this.choose_scene(preset, cx)))
 }
 
+fn terminal_colors(settings: &Settings, cx: &Context<Settings>) -> Div {
+    let prefs = settings.prefs().preview;
+    let heading = local([
+        "终端可读性",
+        "Terminal readability",
+        "終端可讀性",
+        "端末の読みやすさ",
+        "터미널 가독성",
+        "Legibilidad del terminal",
+    ]);
+    let contrast = local([
+        "自动修整终端文字对比度",
+        "Adjust terminal text contrast",
+        "自動調整終端文字對比",
+        "端末のコントラストを調整",
+        "터미널 글자 대비 조정",
+        "Ajustar el contraste del terminal",
+    ]);
+    let ansi = local([
+        "将终端颜色限制到主题色板",
+        "Use theme colors in the terminal",
+        "讓終端使用主題色板",
+        "端末にテーマ色を使う",
+        "터미널에 테마 색상 적용",
+        "Usar los colores del tema",
+    ]);
+    let pick = |id, title: &str, blurb: &str, active, flip: fn(&mut super::Preview)| {
+        controls::row(
+            title,
+            blurb,
+            controls::action(
+                controls::switch_on(id, title, active, false, cx),
+                cx.listener(move |s, _, _, c| s.update(|p| flip(&mut p.preview), c)),
+            )
+            .into_any_element(),
+            cx,
+        )
+        .py(ui(7.))
+    };
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(controls::title_label(heading, cx))
+        .child(pick(
+            "settings-terminal-contrast",
+            contrast,
+            local([
+                "根据背景提高示例终端文字对比度。",
+                "Improve contrast against the preview backdrop.",
+                "依背景提高示例文字對比。",
+                "背景に合わせて端末の文字の差を強めます。",
+                "배경에 맞춰 미리 보기 글자의 대비를 높입니다.",
+                "Mejorar el contraste con el fondo de vista previa.",
+            ]),
+            prefs.terminal_contrast,
+            |p| p.terminal_contrast = !p.terminal_contrast,
+        ))
+        .child(pick(
+            "settings-ansi",
+            ansi,
+            local([
+                "使用选定主题的提示符和状态颜色。",
+                "Use the active theme's prompt and status colors.",
+                "使用主題的提示符和狀態色。",
+                "テーマのプロンプトと状態色を使います。",
+                "선택한 테마의 프롬프트 및 상태 색상을 사용합니다.",
+                "Mostrar indicadores y estados con la paleta actual.",
+            ]),
+            prefs.ansi,
+            |p| p.ansi = !p.ansi,
+        ))
+}
+
 /// Explicit previews: no background renderer, OS display or real terminal
 /// is needed to exercise the setting, reset it, and see the sample update.
 fn previews(settings: &Settings, cx: &mut Context<Settings>) -> Div {
@@ -541,93 +816,34 @@ fn previews(settings: &Settings, cx: &mut Context<Settings>) -> Div {
             .child(controls::line(name, 12.5, FontWeight::MEDIUM, colors.text))
             .child(steps)
     };
-    let toggle = |id: &'static str, name: &str, active: bool, flip: fn(&mut super::Preview)| {
-        let switch = controls::switch_on(id, name, active, false, cx);
+    let body =
         div()
             .flex()
+            .flex_col()
             .w_full()
-            .items_center()
-            .justify_between()
-            .py(ui(11.))
-            .child(controls::line(name, 12.5, FontWeight::MEDIUM, colors.text))
-            .when(id == "settings-ansi", |r| {
-                r.child(
-                    div().flex().gap(ui(6.)).children(
-                        [
-                            colors.ok.text,
-                            colors.accent_text,
-                            colors.info.text,
-                            colors.muted,
-                        ]
-                        .map(|tone| {
-                            div().size(ui(12.)).rounded(ui(3.)).bg(if active {
-                                tone
-                            } else {
-                                colors.faint
-                            })
-                        }),
-                    ),
-                )
-            })
-            .child(controls::action(
-                switch,
-                cx.listener(move |s, _, _, c| s.update(|prefs| flip(&mut prefs.preview), c)),
-            ))
-    };
-    let body = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .when(settings.prefs().scene == Preset::Rainy, |v| {
-            v.child(level(
-                "settings-rain",
-                local(["雨量", "Rain", "雨量", "雨量", "강우량", "Lluvia"]),
-                p.rain,
-                |s, n| s.rain = n,
-            ))
-            .child(controls::rule(cx))
-            .child(level(
-                "settings-lightning",
-                local([
-                    "闪电强度",
-                    "Lightning",
-                    "閃電強度",
-                    "稲妻",
-                    "번개",
-                    "Relámpagos",
-                ]),
-                p.lightning,
-                |s, n| s.lightning = n,
-            ))
-            .child(controls::rule(cx))
-        })
-        .child(toggle(
-            "settings-ansi",
-            local([
-                "ANSI 颜色",
-                "ANSI colors",
-                "ANSI 色彩",
-                "ANSI カラー",
-                "ANSI 색상",
-                "Colores ANSI",
-            ]),
-            p.ansi,
-            |s| s.ansi = !s.ansi,
-        ))
-        .child(controls::rule(cx))
-        .child(toggle(
-            "settings-per-screen",
-            local([
-                "按屏幕设置外观",
-                "Per-display appearance",
-                "依螢幕設定外觀",
-                "画面別の外観",
-                "화면별 모양",
-                "Apariencia por monitor",
-            ]),
-            p.per_screen,
-            |s| s.per_screen = !s.per_screen,
-        ));
+            .when(settings.prefs().scene == Preset::Rainy, |v| {
+                v.child(level(
+                    "settings-rain",
+                    local(["雨量", "Rain", "雨量", "雨量", "강우량", "Lluvia"]),
+                    p.rain,
+                    |s, n| s.rain = n,
+                ))
+                .child(controls::rule(cx))
+                .child(level(
+                    "settings-lightning",
+                    local([
+                        "闪电强度",
+                        "Lightning",
+                        "閃電強度",
+                        "稲妻",
+                        "번개",
+                        "Relámpagos",
+                    ]),
+                    p.lightning,
+                    |s, n| s.lightning = n,
+                ))
+                .child(controls::rule(cx))
+            });
     controls::section(
         controls::Form {
             head: controls::Head::Line,

@@ -1,10 +1,11 @@
 //! The standalone About window. All geometry is in logical points.
 use super::workbench::tr;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Corners, FocusHandle, FontWeight, Global,
     KeyDownEvent, MouseButton, PathBuilder, Render, Subscription, Task, TaskExt as _,
-    TestSupportExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, WindowVisibility,
-    canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
+    TestSupportExt as _, TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions,
+    WindowVisibility, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 use std::time::{Duration, Instant};
 
@@ -29,10 +30,18 @@ pub(super) fn open(parent: &Window, c: &mut App) {
     );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: parent.display(c).map(|display| display.id()),
+        // A standalone fixed-size dialog has only a native Close button on Windows.
+        kind: if cfg!(windows) {
+            WindowKind::Dialog
+        } else {
+            WindowKind::Normal
+        },
+        is_minimizable: !cfg!(windows),
         is_resizable: false,
         titlebar: Some(TitlebarOptions {
             title: None,
-            appears_transparent: true,
+            appears_transparent: !cfg!(windows),
             traffic_light_position: cfg!(target_os = "macos").then(|| point(px(14.), px(12.))),
         }),
         ..Default::default()
@@ -40,9 +49,125 @@ pub(super) fn open(parent: &Window, c: &mut App) {
     gpui_kit::open_window(options, c, |w, c| {
         c.set_global(AboutWindow(w.window_handle()));
         w.set_window_title(tr("ui.about_onerust"));
+        #[cfg(windows)]
+        windows_client::schedule(w);
         c.new(|c| About::new(w, c))
     })
     .detach_and_log_err(c);
+}
+
+#[cfg(windows)]
+mod windows_client {
+    use super::{HEIGHT, WIDTH};
+    use gpui_kit::Window;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ptr;
+    use windows_sys::Win32::{
+        Foundation::{HWND, RECT},
+        UI::{
+            HiDpi::GetDpiForWindow,
+            WindowsAndMessaging::{
+                GetClientRect, GetWindowRect, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+                SetWindowPos,
+            },
+        },
+    };
+
+    pub fn schedule(window: &Window) {
+        let handle = window.window_handle();
+        window.on_next_frame(move |_, c| {
+            // Run the native resize outside GPUI's window update: Windows
+            // can synchronously deliver WM_SIZE to this same window.
+            c.spawn(async move |cx| {
+                if let Ok(Some(fix)) = handle.update(cx, |_, w, _| measure(w)) {
+                    fix.apply();
+                }
+            })
+            .detach();
+        });
+    }
+
+    struct Fix {
+        hwnd: HWND,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    }
+
+    fn measure(window: &Window) -> Option<Fix> {
+        let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+        else {
+            return None;
+        };
+        let hwnd = raw.hwnd.get() as HWND;
+        let mut outer = RECT::default();
+        let mut client = RECT::default();
+        // SAFETY: HWND belongs to the live About window borrowed above. The
+        // getters only read geometry and write to our initialized RECTs.
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        if dpi == 0
+            || unsafe {
+                GetWindowRect(hwnd, &mut outer) == 0 || GetClientRect(hwnd, &mut client) == 0
+            }
+        {
+            return None;
+        }
+        let dx = corrected_delta(WIDTH, dpi, client.right - client.left);
+        let dy = corrected_delta(HEIGHT, dpi, client.bottom - client.top);
+        if dx == 0 && dy == 0 {
+            return None;
+        }
+        Some(Fix {
+            hwnd,
+            x: outer.left - dx / 2,
+            y: outer.top - dy / 2,
+            width: outer.right - outer.left + dx,
+            height: outer.bottom - outer.top + dy,
+        })
+    }
+
+    fn corrected_delta(target: f32, dpi: u32, measured: i32) -> i32 {
+        let scale = dpi as f32 / 96.;
+        let wanted = (target * scale).round() as i32;
+        let delta = wanted - measured;
+        if measured <= 0 || delta.abs() > (64. * scale).round() as i32 {
+            0
+        } else {
+            delta
+        }
+    }
+
+    impl Fix {
+        fn apply(self) {
+            // SAFETY: no await happens after measurement. This is the live,
+            // app-owned About window on the UI thread. Adjust only its
+            // dimensions and position, without changing z-order or focus.
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    ptr::null_mut(),
+                    self.x,
+                    self.y,
+                    self.width,
+                    self.height,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER,
+                );
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn client_geometry_uses_the_actual_monitor_dpi() {
+            assert_eq!(corrected_delta(WIDTH, 120, 782), 18);
+            assert_eq!(corrected_delta(HEIGHT, 120, 503), 47);
+            assert_eq!(corrected_delta(WIDTH, 96, 640), 0);
+            assert_eq!(corrected_delta(HEIGHT, 96, 0), 0);
+        }
+    }
 }
 
 // Retain a short, time-based wake so motion is independent of the mouse polling rate.
@@ -139,7 +264,8 @@ impl About {
     }
 }
 
-fn paint(t: f32, spots: [Glow; 3], w: &mut Window) {
+fn paint(t: f32, spots: [Glow; 3], light: bool, w: &mut Window) {
+    let tone = |dark, pale| if light { pale } else { dark };
     let tau = std::f32::consts::TAU;
     let angle = t * tau / PERIOD;
     let wave = (angle * 3.).sin();
@@ -168,7 +294,7 @@ fn paint(t: f32, spots: [Glow; 3], w: &mut Window) {
             2. * r,
             2. * r,
             r,
-            0x384e85,
+            tone(0x384e85, 0xbd8d7a),
             opacity * 0.63,
         );
     }
@@ -181,7 +307,7 @@ fn paint(t: f32, spots: [Glow; 3], w: &mut Window) {
             2. * r,
             2. * r,
             r,
-            0x7393d9,
+            tone(0x7393d9, 0xc5a18f),
             0.06 + pulse * 0.04,
         );
     }
@@ -196,7 +322,7 @@ fn paint(t: f32, spots: [Glow; 3], w: &mut Window) {
                 2. * r,
                 2. * r,
                 r,
-                0x527fed,
+                tone(0x527fed, 0xaa795f),
                 head.intensity * 0.012,
             );
         }
@@ -314,21 +440,52 @@ fn paint(t: f32, spots: [Glow; 3], w: &mut Window) {
             1.,
         );
     };
-    rect(w, x + 45., y - 15., 23., 30., 5., 0x7ca2db, 1.);
+    rect(
+        w,
+        x + 45.,
+        y - 15.,
+        23.,
+        30.,
+        5.,
+        tone(0x7ca2db, 0x9e5431),
+        1.,
+    );
     mark(
         w,
         &[(34., -15.), (52., -15.), (52., 15.), (34., 15.), (49., 0.)],
-        0x7ca2db,
+        tone(0x7ca2db, 0x9e5431),
     );
     mark(
         w,
         &[(0., -28.), (15., -28.), (43., 0.), (28., 0.)],
-        0xeaf0f9,
+        tone(0xeaf0f9, 0x25211d),
     );
-    mark(w, &[(0., 28.), (15., 28.), (43., 0.), (28., 0.)], 0x929eb8);
+    mark(
+        w,
+        &[(0., 28.), (15., 28.), (43., 0.), (28., 0.)],
+        tone(0x929eb8, 0x81786b),
+    );
     let blink = 0.5 + 0.5 * (angle * 10.).cos();
-    rect(w, 499., 88., 16., 46., 7., 0x7babff, 0.05 + blink * 0.12);
-    rect(w, 505., 95., 4., 32., 1., 0xa7caff, 0.22 + blink * 0.74);
+    rect(
+        w,
+        499.,
+        88.,
+        16.,
+        46.,
+        7.,
+        tone(0x7babff, 0x934c31),
+        0.05 + blink * 0.12,
+    );
+    rect(
+        w,
+        505.,
+        95.,
+        4.,
+        32.,
+        1.,
+        tone(0xa7caff, 0xa96b56),
+        0.22 + blink * 0.74,
+    );
     for (y, x0, x1) in [(251., 213., 427.), (405., 116., 236.), (405., 404., 524.)] {
         for i in 0..48 {
             let k = i as f32 / 48.;
@@ -346,7 +503,7 @@ fn paint(t: f32, spots: [Glow; 3], w: &mut Window) {
                 (x1 - x0) / 48. + 0.1,
                 1.,
                 0.,
-                0x7da5f6,
+                tone(0x7da5f6, 0x9c7f6a),
                 a * 0.38,
             );
         }
@@ -355,6 +512,8 @@ fn paint(t: f32, spots: [Glow; 3], w: &mut Window) {
 impl Render for About {
     fn render(&mut self, w: &mut Window, c: &mut Context<Self>) -> impl IntoElement {
         let reduce = c.reduce_motion();
+        let light = !c.theme().is_dark();
+        let tone = |dark, pale| if light { pale } else { dark };
         let t = if reduce {
             0.
         } else {
@@ -403,7 +562,11 @@ impl Render for About {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(rgb(0x060811))
+            .bg(gpui_kit::linear_gradient(
+                180.,
+                gpui_kit::linear_color_stop(rgb(tone(0x060811, 0xffffff)), 0.),
+                gpui_kit::linear_color_stop(rgb(tone(0x060811, 0xf0ece3)), 1.),
+            ))
             .on_mouse_move(c.listener(|s, event: &gpui_kit::MouseMoveEvent, _, c| {
                 if !c.reduce_motion() {
                     s.pointer
@@ -426,7 +589,7 @@ impl Render for About {
                 }
             }))
             .child(
-                canvas(|_, _, _| {}, move |_, _, w, _| paint(t, spots, w))
+                canvas(|_, _, _| {}, move |_, _, w, _| paint(t, spots, light, w))
                     .absolute()
                     .inset_0(),
             )
@@ -440,7 +603,7 @@ impl Render for About {
                     })
                     .text_size(px(69.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xf0f6fa))
+                    .text_color(rgb(tone(0xf0f6fa, 0x221d18)))
                     .child("OneRust"),
             )
             .child(
@@ -451,12 +614,12 @@ impl Render for About {
                         .cursor_pointer()
                         .rounded_full()
                         .border_1()
-                        .border_color(rgba(0x80adf460))
-                        .bg(rgba(0x5372aa2d))
+                        .border_color(rgba(tone(0x80adf460, 0xa97b6255)))
+                        .bg(rgba(tone(0x5372aa2d, 0xbe86602b)))
                         .hover(|v| {
-                            v.bg(rgba(0x507dbc88))
-                                .border_color(rgb(0x9cdbff))
-                                .text_color(rgb(0xf0faff))
+                            v.bg(rgba(tone(0x507dbc88, 0xd5b09888)))
+                                .border_color(rgb(tone(0x9cdbff, 0xab7960)))
+                                .text_color(rgb(tone(0xf0faff, 0x633821)))
                         })
                         .min_w(px(134.))
                         .justify_center()
@@ -466,7 +629,11 @@ impl Render for About {
                         .items_center()
                         .font_family(super::prefs::FONTS[0])
                         .text_size(px(11.))
-                        .text_color(rgb(if copied { 0x91e7c5 } else { 0x93baf0 }))
+                        .text_color(rgb(if copied {
+                            tone(0x91e7c5, 0x2a6446)
+                        } else {
+                            tone(0x93baf0, 0x875637)
+                        }))
                         .child(if copied {
                             format!("✓  {}", tr("ui.copied"))
                         } else {
@@ -479,47 +646,44 @@ impl Render for About {
                 band(211., 32.)
                     .text_size(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xe6ebf5))
+                    .text_color(rgb(tone(0xe6ebf5, 0x24201a)))
                     .child("A L L   A G E N T S   I N   O N E ."),
             )
             .child(
                 band(260., 27.)
                     .text_size(px(14.))
-                    .text_color(rgb(0x9da5b3))
+                    .text_color(rgb(tone(0x9da5b3, 0x584e42)))
                     .child(tr("app.slogan")),
             )
             .child(
-                band(392., 26.)
+                div()
+                    .id("about-footer")
+                    .test_support()
+                    .absolute()
+                    // At the verified Windows client size the reference
+                    // baseline is four logical points higher than the old footer.
+                    .bottom(px(if cfg!(windows) { 23. } else { 19. }))
+                    .left_0()
+                    .w_full()
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.))
                     .font_family(super::prefs::FONTS[0])
                     .text_size(px(11.))
-                    .text_color(rgb(0x777d86))
+                    .text_color(rgb(tone(0x777d86, 0x62574c)))
                     .child("Powered by ")
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xdce8f9))
+                            .text_color(rgb(tone(0xdce8f9, 0x31241c)))
                             .child("Rust + GPUI"),
                     ),
             )
-            .child(band(0., 37.).on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()))
-            .when(cfg!(windows), |el| {
+            .when(!cfg!(windows), |el| {
                 el.child(
-                    div()
-                        .id("about-close")
-                        .test_support()
-                        .absolute()
-                        .right_0()
-                        .top_0()
-                        .w(px(46.))
-                        .h(px(34.))
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .text_color(rgb(0xffffff))
-                        .aria_label(tr("palette.footer_close"))
-                        .hover(|el| el.bg(rgb(0xc42b1c)))
-                        .child("✕")
-                        .on_click(|_, w, _| w.remove_window()),
+                    band(0., 37.).on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
                 )
             })
     }

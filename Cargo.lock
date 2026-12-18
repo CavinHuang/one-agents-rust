@@ -5055,12 +5055,14 @@ name = "onerust-ui"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "raw-window-handle",
  "regex",
  "rust-i18n",
  "serde",
  "serde_json",
  "similar",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

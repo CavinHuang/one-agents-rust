@@ -292,6 +292,8 @@ impl Prefs {
         self.remembered_themes = defaults.remembered_themes;
         self.preview = super::settings::Preview {
             external_images: self.preview.external_images,
+            wechat: self.preview.wechat,
+            ip: self.preview.ip,
             ..Default::default()
         };
         self.scene = defaults.scene;

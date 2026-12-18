@@ -101,6 +101,19 @@ impl AppShell {
         c.notify();
     }
     pub(super) fn cancel_panel(&mut self, w: &mut Window, c: &mut Ctx) {
+        if self.ui.panel == Some(Panel::Companion(companion::Page::Menu)) && self.ui.quick_keys_open
+        {
+            self.ui.quick_keys_open = false;
+            if let Some(focus) = &self.ui.quick_keys_focus {
+                focus.focus(w, c);
+            }
+            c.notify();
+            return;
+        }
+        if self.ui.panel == Some(Panel::PromptSearch) {
+            self.close_prompt_search(w, c);
+            return;
+        }
         if let Some(Panel::ReplacePrompt(index)) = self.ui.panel {
             self.show(Panel::Prompts, w, c);
             self.ui.expanded = Some(index);

@@ -21,7 +21,7 @@ impl AppShell {
         self.close_palette(w, c);
         self.close_quota(c);
         self.dismiss(w, c);
-        if self.route != Route::Workspace {
+        if !matches!(self.route, Route::Workspace | Route::ProjectMatrix) {
             self.navigate(Route::Workspace, c)
         }
         self.ui.refocus = false;

@@ -2,6 +2,7 @@
 use super::{workbench::*, *};
 use crate::placeholder::Project;
 use gpui_kit::{Div, FontWeight, fill, point, rgb, rgba, size};
+use widgets::label;
 
 pub(super) fn render(s: &mut AppShell, w: &mut Window, c: &mut Ctx) -> AnyElement {
     let width = w.bounds().size.width.as_f32() - s.sidebar_width(w);
@@ -27,150 +28,8 @@ pub(super) fn render(s: &mut AppShell, w: &mut Window, c: &mut Ctx) -> AnyElemen
             }))
             .child(ready(s, c))
             .into_any_element(),
-        Route::Workspace => {
-            if s.ui.terminal.is_none() {
-                let draft = &s.data.focused_session().unwrap().draft;
-                let field = Field::new(
-                    draft,
-                    tr("ui.enter_a_task_and_press_return"),
-                    false,
-                    w,
-                    c,
-                    submit,
-                );
-                s.ui.terminal_scroll.scroll_to_bottom();
-                s.ui.terminal = Some(field);
-            }
-            let project = s.data.focused_project().unwrap();
-            let session = s.data.focused_session().unwrap();
-            let input = s.ui.terminal.as_ref().unwrap();
-            let font =
-                session.font_size.unwrap_or(s.prefs.font_size) as f32 * s.prefs.scale.factor();
-            let mut terminal = terminal(
-                project,
-                session,
-                font,
-                Some(input),
-                Some(&s.ui.selection),
-                s.ui.find.as_mut(),
-                c,
-            )
-            .font_family(prefs::FONTS[s.prefs.font]);
-            if session.status == SessionStatus::Waiting && session.activity.phase == 4 {
-                terminal = terminal.child(
-                    row()
-                        .gap(px(10.))
-                        .child(bold(tr("extra.input"), 13.))
-                        .child(button(
-                            "continue-input",
-                            tr("ui.send_a_task"),
-                            false,
-                            c,
-                            |s, w, c| {
-                                if let Some(field) = &s.ui.terminal {
-                                    field.input.update(c, |f, c| f.focus(w, c))
-                                }
-                            },
-                        )),
-                );
-            } else if session.status == SessionStatus::Waiting {
-                terminal = terminal.child(
-                    row()
-                        .gap(px(10.))
-                        .child(txt(tr("ui.waiting_for_approval"), 14., 0xffc579))
-                        .children([true, false].into_iter().map(|ok| {
-                            button(
-                                ("decision", ok as usize),
-                                if ok { tr("ui.allow") } else { tr("ui.reject") },
-                                ok,
-                                c,
-                                move |s, _, _| {
-                                    let (p, i) = s.data.focused;
-                                    s.data.projects[p].sessions[i].activity.phase = 0;
-                                    s.data.projects[p].sessions[i].status = if ok {
-                                        SessionStatus::Running
-                                    } else {
-                                        SessionStatus::Ready
-                                    };
-                                },
-                            )
-                        })),
-                );
-            }
-            let transcript =
-                div()
-                    .id("terminal")
-                    .key_context("TerminalPreview")
-                    .track_scroll(&s.ui.terminal_scroll)
-                    .child(terminal_selection::tracker(c))
-                    .capture_action(c.listener(
-                        |s, _: &gpui_kit::component::input::SelectAll, _, c| {
-                            s.ui.selection.clear();
-                            c.notify();
-                            c.propagate();
-                        },
-                    ))
-                    .capture_action(c.listener(|s, _: &gpui_kit::component::input::Copy, w, c| {
-                        if cfg!(windows) {
-                            copy_or_interrupt(s, w, c);
-                            c.stop_propagation();
-                        } else if let Some(text) = s.ui.selection.text() {
-                            copy(text, c);
-                            c.stop_propagation()
-                        }
-                    }))
-                    .capture_action(
-                        c.listener(|s, _: &gpui_kit::component::input::Paste, w, c| {
-                            if cfg!(windows) {
-                                paste(s, w, c);
-                                c.stop_propagation();
-                            }
-                        }),
-                    )
-                    .on_action(c.listener(|s, _: &shortcuts::CopyOrInterrupt, w, c| {
-                        copy_or_interrupt(s, w, c)
-                    }))
-                    .on_action(c.listener(|s, _: &shortcuts::TerminalPaste, w, c| paste(s, w, c)))
-                    .drag_over::<gpui_kit::ExternalPaths>(|v, _, _, _| {
-                        v.bg(gpui_kit::rgba(0x9a88ee28))
-                            .border_2()
-                            .border_color(gpui_kit::rgb(0xc6abff))
-                    })
-                    .on_drop(c.listener(|s, files: &gpui_kit::ExternalPaths, w, c| {
-                        let text = files
-                            .paths()
-                            .iter()
-                            .map(|p| p.display().to_string())
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        s.drop_path(text, false, w, c);
-                    }))
-                    .test_support()
-                    .size_full()
-                    .overflow_y_scroll()
-                    .on_click(c.listener(|s, _, w, c| {
-                        if let Some(f) = &s.ui.terminal {
-                            f.input.update(c, |i, c| i.focus(w, c))
-                        }
-                    }))
-                    .child(terminal);
-            col()
-                .size_full()
-                .min_w_0()
-                .children(continuation::banner(s, session, c))
-                .children(details::warning(session, c))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(transcript)
-                        .children(s.ui.find.as_ref().map(|bar| bar.render(c))),
-                )
-                .children(details::status(s, session, c))
-                .into_any_element()
-        }
+        Route::Workspace => render_session(s, w, c, None),
+        Route::ProjectMatrix => project_matrix::render(s, width, height, w, c),
     };
     row()
         .id("main-pane")
@@ -181,6 +40,166 @@ pub(super) fn render(s: &mut AppShell, w: &mut Window, c: &mut Ctx) -> AnyElemen
         .overflow_hidden()
         .justify_center()
         .child(content)
+        .into_any_element()
+}
+/// The normal terminal and the focused project cell use the same preview
+/// editor and per-session state. Matrix cells use a condensed transcript.
+pub(super) fn render_session(
+    s: &mut AppShell,
+    w: &mut Window,
+    c: &mut Ctx,
+    cell_width: Option<f32>,
+) -> AnyElement {
+    let Some(session) = s.data.focused_session() else {
+        return div().into_any_element();
+    };
+    let compact_shell = cell_width.is_some() && session.agent.name == "Shell";
+    if let Some(editor) = &mut s.ui.terminal {
+        editor.set_compact_shell(compact_shell, w, c);
+    } else {
+        let field = Composer::new(&session.draft, compact_shell, w, c, submit);
+        s.ui.terminal_scroll.scroll_to_bottom();
+        s.ui.terminal = Some(field);
+    }
+    let project = s.data.focused_project().unwrap();
+    let session = s.data.focused_session().unwrap();
+    let input = s.ui.terminal.as_ref().unwrap();
+    let font = if cell_width.is_some() {
+        s.matrix_font_size() as f32 * s.prefs.scale.factor()
+    } else {
+        terminal_font_size(session, &s.prefs)
+    };
+    let compact = cell_width.is_some();
+    let mut terminal = terminal(
+        (project, s.prefs.preview, compact),
+        session,
+        font,
+        Some(input),
+        Some(&s.ui.selection),
+        s.ui.find.as_mut(),
+        c,
+    )
+    .font_family(prefs::FONTS[s.prefs.font]);
+    if session.status == SessionStatus::Waiting && session.activity.phase == 4 {
+        terminal = terminal.child(
+            row()
+                .gap(px(10.))
+                .child(label(
+                    tr("extra.input"),
+                    13.,
+                    FontWeight::SEMIBOLD,
+                    c.theme().foreground,
+                ))
+                .child(surface_button(
+                    "continue-input",
+                    tr("ui.send_a_task"),
+                    false,
+                    c,
+                    |s, w, c| {
+                        if let Some(field) = &s.ui.terminal {
+                            field.input.update(c, |f, c| f.focus(w, c))
+                        }
+                    },
+                )),
+        );
+    } else if session.status == SessionStatus::Waiting {
+        terminal = terminal.child(
+            row()
+                .gap(px(10.))
+                .child(label(
+                    tr("ui.waiting_for_approval"),
+                    14.,
+                    FontWeight::SEMIBOLD,
+                    shell_colors(c).lamp_waiting,
+                ))
+                .children([true, false].into_iter().map(|ok| {
+                    surface_button(
+                        ("decision", ok as usize),
+                        if ok { tr("ui.allow") } else { tr("ui.reject") },
+                        ok,
+                        c,
+                        move |s, _, _| {
+                            let (p, i) = s.data.focused;
+                            s.data.projects[p].sessions[i].activity.phase = 0;
+                            s.data.projects[p].sessions[i].status = if ok {
+                                SessionStatus::Running
+                            } else {
+                                SessionStatus::Ready
+                            };
+                        },
+                    )
+                })),
+        );
+    }
+    let transcript = div()
+        .id("terminal")
+        .key_context("TerminalPreview")
+        .track_scroll(&s.ui.terminal_scroll)
+        .child(terminal_selection::tracker(c))
+        .capture_action(
+            c.listener(|s, _: &gpui_kit::component::input::SelectAll, _, c| {
+                s.ui.selection.clear();
+                c.notify();
+                c.propagate();
+            }),
+        )
+        .capture_action(c.listener(|s, _: &gpui_kit::component::input::Copy, w, c| {
+            if cfg!(windows) {
+                copy_or_interrupt(s, w, c);
+                c.stop_propagation();
+            } else if let Some(text) = s.ui.selection.text() {
+                copy(text, c);
+                c.stop_propagation()
+            }
+        }))
+        .capture_action(
+            c.listener(|s, _: &gpui_kit::component::input::Paste, w, c| {
+                if cfg!(windows) {
+                    paste(s, w, c);
+                    c.stop_propagation();
+                }
+            }),
+        )
+        .on_action(c.listener(|s, _: &shortcuts::CopyOrInterrupt, w, c| copy_or_interrupt(s, w, c)))
+        .on_action(c.listener(|s, _: &shortcuts::TerminalPaste, w, c| paste(s, w, c)))
+        .drag_over::<gpui_kit::ExternalPaths>(|v, _, _, _| {
+            v.bg(gpui_kit::rgba(0x9a88ee28))
+                .border_2()
+                .border_color(gpui_kit::rgb(0xc6abff))
+        })
+        .on_drop(c.listener(|s, files: &gpui_kit::ExternalPaths, w, c| {
+            let text = files
+                .paths()
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            s.drop_path(text, false, w, c);
+        }))
+        .test_support()
+        .size_full()
+        .overflow_y_scroll()
+        .on_click(c.listener(|s, _, w, c| {
+            if let Some(f) = &s.ui.terminal {
+                f.input.update(c, |i, c| i.focus(w, c))
+            }
+        }))
+        .child(terminal);
+    col()
+        .size_full()
+        .min_w_0()
+        .children(continuation::banner(s, session, c))
+        .children(details::warning(session, c))
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(transcript)
+                .children(s.ui.find.as_ref().map(|bar| bar.render(c))),
+        )
+        .children(details::background_install(s, c))
         .into_any_element()
 }
 fn copy_or_interrupt(s: &mut AppShell, w: &mut Window, c: &mut Ctx) {
@@ -369,7 +388,8 @@ fn ready(s: &AppShell, c: &Ctx) -> AnyElement {
         .test_support()
         .items_center()
         .gap(px(9.))
-        .child(bold(
+        .child(surface_title(
+            c,
             if empty {
                 tr("starter.workspace")
             } else {
@@ -378,11 +398,14 @@ fn ready(s: &AppShell, c: &Ctx) -> AnyElement {
             16.,
         ))
         .child(
-            muted(if empty {
-                tr("starter.empty")
-            } else {
-                tr("workspace.ready_sub")
-            })
+            surface_caption(
+                c,
+                if empty {
+                    tr("starter.empty")
+                } else {
+                    tr("workspace.ready_sub")
+                },
+            )
             .max_w(px(520.))
             .text_center()
             .whitespace_normal(),
@@ -399,7 +422,7 @@ fn ready(s: &AppShell, c: &Ctx) -> AnyElement {
                 .on_click(c.listener(|s, _, w, c| s.open_directory(String::new(), w, c))),
         )
         .when(s.data.focused_project().is_some(), |v| {
-            v.child(button(
+            v.child(surface_button(
                 "start-task",
                 tr("ui.start_session"),
                 false,
@@ -410,7 +433,7 @@ fn ready(s: &AppShell, c: &Ctx) -> AnyElement {
                 },
             ))
         })
-        .child(button(
+        .child(surface_button(
             "reopen",
             tr("ui.setup_guide"),
             false,
@@ -418,7 +441,7 @@ fn ready(s: &AppShell, c: &Ctx) -> AnyElement {
             |s, w, c| s.run(CommandId::Guide, w, c),
         ))
         .when(!s.ui.closed.is_empty(), |v| {
-            v.child(button(
+            v.child(surface_button(
                 "restore",
                 tr("ui.restore_session"),
                 false,
@@ -456,18 +479,30 @@ pub(super) fn glyph(font: f32) -> impl IntoElement {
     .w(px(12. * unit))
     .h(px(10. * unit))
 }
+pub(super) fn terminal_font_size(session: &Session, prefs: &Prefs) -> f32 {
+    session.font_size.unwrap_or(prefs.font_size) as f32 * prefs.scale.factor()
+}
+
+pub(super) fn matrix_shell_prompt(project: &str) -> String {
+    if cfg!(windows) {
+        format!("PS {project}> ")
+    } else {
+        format!("{project} % ")
+    }
+}
+
 fn terminal(
-    p: &Project,
+    (p, preview, compact): (&Project, settings::Preview, bool),
     s: &Session,
     f: f32,
-    input: Option<&Field>,
+    input: Option<&Composer>,
     selection: Option<&terminal_selection::Selection>,
     mut find: Option<&mut terminal_find::FindBar>,
     cx: &Ctx,
 ) -> Div {
     let agy = s.agent.name == "Antigravity";
     let shell = s.agent.name == "Shell";
-    let mut header = if shell {
+    let mut header = if shell || compact {
         vec![]
     } else {
         vec![
@@ -488,7 +523,7 @@ fn terminal(
             p.path.clone(),
         ]
     };
-    if !shell && !s.hide_tip {
+    if !shell && !compact && !s.hide_tip {
         header.extend([
             format!("{} mode is active", MODES[s.mode]),
             "Shift+Tab cycles modes. Use /config to choose a mode.".into(),
@@ -501,10 +536,41 @@ fn terminal(
             cx,
         );
     }
-    let base = |hex| {
+    let light = !cx.theme().is_dark();
+    let colors = shell_colors(cx);
+    let tone = |hex| Hsla::from(rgb(hex));
+    let ink = if preview.terminal_contrast && light {
+        tone(0x29251f)
+    } else if light {
+        tone(0x514d46)
+    } else if preview.terminal_contrast {
+        tone(0xe2e3f2)
+    } else {
+        tone(0xb5b4c4)
+    };
+    let subdued = if light {
+        tone(0x625b51)
+    } else {
+        tone(0x899da3)
+    };
+    let blue = if preview.ansi {
+        colors.quota_link
+    } else if light {
+        tone(0x205396)
+    } else {
+        tone(0x2499db)
+    };
+    let accent = if preview.ansi {
+        cx.theme().accent
+    } else if light {
+        tone(0x87521d)
+    } else {
+        tone(0xff651e)
+    };
+    let base = |color: Hsla| {
         div()
             .text_size(px(f))
-            .text_color(rgb(hex))
+            .text_color(color)
             .line_height(px(f * 1.28))
             .whitespace_nowrap()
     };
@@ -527,10 +593,10 @@ fn terminal(
     let mut body = col()
         .w_full()
         .p(px(4. * scale))
-        .pt(px(if shell { 4. } else { 25. * scale }))
+        .pt(px(if shell || compact { 4. } else { 25. * scale }))
         .font_family(cx.theme().mono_font_family.clone())
         .overflow_hidden();
-    if !shell {
+    if !shell && !compact {
         body = body
             .child(
                 div()
@@ -543,7 +609,7 @@ fn terminal(
                     })
                     .child(
                         col().children(header[..4].iter().enumerate().map(|(i, text)| {
-                            output(i, text, if i == 0 { 0x2499db } else { 0x8b9b9f })
+                            output(i, text, if i == 0 { blue } else { subdued })
                                 .when(i == 0, |v| v.font_weight(FontWeight::BOLD))
                         })),
                     ),
@@ -557,7 +623,7 @@ fn terminal(
                         .border_l_2()
                         .border_color(rgb(0xf2c950))
                         .children(header.iter().enumerate().skip(4).map(|(i, text)| {
-                            output(i, text, if i == 6 { 0x849398 } else { 0xf6f5ee })
+                            output(i, text, if i == 6 { subdued } else { ink })
                                 .when(i == 4, |v| v.font_weight(FontWeight::BOLD))
                         })),
                 )
@@ -571,18 +637,16 @@ fn terminal(
     };
     body = body.children(s.prompts.iter().enumerate().skip(skip).map(|(i, text)| {
         if input.is_none() {
-            return line(format!("› {text}"), 0xe2e3f2)
-                .truncate()
-                .into_any_element();
+            return line(format!("› {text}"), ink).truncate().into_any_element();
         }
 
         let links = web_links(text)
             .map(|r| text[r].to_owned())
             .collect::<Vec<_>>();
         let content = row()
-            .child(line("› ".into(), 0x83949b))
+            .child(line("› ".into(), blue))
             .child(
-                output(header.len() + i, text, 0xe2e3f2)
+                output(header.len() + i, text, ink)
                     .flex_1()
                     .min_w_0()
                     .whitespace_normal(),
@@ -594,7 +658,7 @@ fn terminal(
                     format!("↗ {}", links.len())
                 };
                 v.child(interactive(
-                    txt(icon, f, 0x98dcee).px(px(9.)),
+                    line(icon, if light { blue } else { tone(0x98dcee) }).px(px(9.)),
                     ("terminal-link", i),
                     cx,
                     Some(links.join("\n")),
@@ -623,17 +687,28 @@ fn terminal(
     if let Some(bar) = find {
         bar.finish()
     }
-    let hint = if shell {
+    let compact_shell = shell && compact;
+    let hint = if compact_shell {
+        matrix_shell_prompt(&p.name)
+    } else if shell {
         format!("{} % ", p.name)
     } else {
         "> ".into()
     };
     body.child(
         row()
-            .border_y_1()
-            .border_color(rgb(0x1a3e50))
-            .h(px(f * 2.55))
-            .child(line(hint, 0x229be0))
+            .items_start()
+            .when(!compact_shell, |row| {
+                row.border_y_1()
+                    .border_color(if light {
+                        cx.theme().border
+                    } else {
+                        rgb(0x1a3e50).into()
+                    })
+                    .min_h(px(f * 2.55))
+                    .py(px(f * 0.55))
+            })
+            .child(line(hint, if compact_shell { ink } else { blue }))
             .when_some(input, |el, i| {
                 el.child(
                     div()
@@ -652,6 +727,15 @@ fn terminal(
                             i.render()
                                 .text_size(px(f))
                                 .line_height(px(1.4 * f))
+                                .when(compact_shell, |input| {
+                                    input.aria_label(tr("matrix.shell_input"))
+                                })
+                                .when(compact_shell || s.draft.contains('\n'), |input| {
+                                    // Give existing hard breaks reliable first-frame
+                                    // space, even before GPUI measures auto-grow rows.
+                                    let rows = s.draft.split('\n').count().min(5);
+                                    input.h(px(f * 1.4 * rows as f32 + 4.))
+                                })
                                 .on_paste({
                                     let shell = cx.entity().downgrade();
                                     move |item, w, c| {
@@ -666,34 +750,34 @@ fn terminal(
             .when(input.is_none(), |el| {
                 el.child(line(
                     format!("{} mode · Shift+Tab to switch", MODES[s.mode]),
-                    0x899da3,
+                    subdued,
                 ))
             }),
     )
-    .when(!shell, |el| {
+    .when(!shell && !compact, |el| {
         el.child(
             row()
                 .mt(px(10. * scale))
                 .when(input.is_some(), |el| {
                     el.child(click(
-                        line("? for shortcuts".into(), 0x829599),
+                        line("? for shortcuts".into(), subdued),
                         "terminal-help",
                         cx,
                         |s, w, c| s.show(Panel::Shortcuts, w, c),
                     ))
                 })
                 .when(input.is_none(), |el| {
-                    el.child(line("? for shortcuts".into(), 0x829599))
+                    el.child(line("? for shortcuts".into(), subdued))
                 })
                 .child(spacer())
-                .child(line(MODES[s.mode].to_lowercase(), 0xff651e))
+                .child(line(MODES[s.mode].to_lowercase(), accent))
                 .child(line(
                     if agy {
                         " · Orchestrator · Gemini 4 Neon · high".into()
                     } else {
                         format!(" · {}", s.agent.name)
                     },
-                    0x899da3,
+                    subdued,
                 )),
         )
     })
@@ -708,6 +792,7 @@ fn terminal(
 }
 
 fn starters(c: &Ctx) -> impl IntoElement {
+    let colors = shell_colors(c);
     col()
         .id("starter-list")
         .test_support()
@@ -717,10 +802,15 @@ fn starters(c: &Ctx) -> impl IntoElement {
         .child(
             row()
                 .gap(px(8.))
-                .child(txt("✧", 16., 0xd0b3ff))
-                .child(bold(tr("starter.title"), 12.))
+                .child(label("✧", 16., FontWeight::SEMIBOLD, colors.palette_accent))
+                .child(label(
+                    tr("starter.title"),
+                    12.,
+                    FontWeight::SEMIBOLD,
+                    c.theme().foreground,
+                ))
                 .child(click(
-                    muted("×").px(px(6.)),
+                    label("×", 12., FontWeight::NORMAL, colors.secondary_text).px(px(6.)),
                     "dismiss-starters",
                     c,
                     |s, _, _| {
@@ -745,9 +835,14 @@ fn starters(c: &Ctx) -> impl IntoElement {
                             .py(px(6.))
                             .rounded_full()
                             .border_1()
-                            .border_color(rgba(0xc9a7f852))
-                            .bg(rgba(0xc9a7f812))
-                            .child(txt(label, 12., 0xdac8f8)),
+                            .border_color(colors.menu_hover_border)
+                            .bg(colors.kbd_fill)
+                            .child(widgets::label(
+                                label,
+                                12.,
+                                FontWeight::NORMAL,
+                                colors.menu_text,
+                            )),
                         ("starter", i),
                         c,
                         Some(prompt.into()),
@@ -758,6 +853,7 @@ fn starters(c: &Ctx) -> impl IntoElement {
         )
 }
 fn matrix(s: &AppShell, width: f32, height: f32, c: &Ctx) -> AnyElement {
+    let colors = shell_colors(c);
     let count = s.data.sessions().count();
     let cols = if count <= 1 || width < 820. {
         1
@@ -777,40 +873,54 @@ fn matrix(s: &AppShell, width: f32, height: f32, c: &Ctx) -> AnyElement {
                 .h(px(36.))
                 .px(px(12.))
                 .gap(px(8.))
-                .bg(rgba(0xffffff08))
+                .bg(colors.kbd_fill)
                 .child(widgets::agent_mark(&item.agent, 14.))
                 .child(
-                    bold(
-                        format!(
+                    label(
+                        &format!(
                             "{} · {}",
                             item.agent.name,
                             item.title.as_ref().unwrap_or(&p.name)
                         ),
                         12.5,
+                        FontWeight::SEMIBOLD,
+                        c.theme().foreground,
                     )
                     .truncate(),
                 )
                 .child(spacer())
-                .child(txt(&p.name, 11., 0xceb5fa).truncate());
+                .child(label(&p.name, 11., FontWeight::MEDIUM, colors.project_tag).truncate());
             let footer = row()
                 .h(px(30.))
                 .px(px(14.))
                 .gap(px(7.))
                 .border_t_1()
-                .border_color(rgba(0xffffff11))
+                .border_color(colors.title_border)
                 .child(widgets::lamp(item.status, 6., c))
-                .child(muted(details::phase(item)))
+                .child(label(
+                    &details::phase(item),
+                    11.,
+                    FontWeight::MEDIUM,
+                    widgets::lamp_color(item.status, c),
+                ))
                 .child(spacer())
-                .child(muted(tr("ui.open")));
+                .child(label(
+                    tr("ui.open"),
+                    11.,
+                    FontWeight::NORMAL,
+                    colors.menu_icon,
+                ));
             click(
                 frame()
+                    .bg(c.theme().background)
+                    .border_color(colors.menu_border)
                     .w(px(card_w))
                     .h(px(card_h))
                     .overflow_hidden()
-                    .when(active, |v| v.border_color(rgb(0x747086)))
+                    .when(active, |v| v.border_color(colors.menu_hover_border))
                     .child(header)
                     .child(div().flex_1().min_h_0().overflow_hidden().child(terminal(
-                        p,
+                        (p, s.prefs.preview, false),
                         item,
                         card_w / 80.,
                         None,
@@ -833,10 +943,20 @@ fn matrix(s: &AppShell, width: f32, height: f32, c: &Ctx) -> AnyElement {
         .child(
             row()
                 .gap(px(12.))
-                .child(bold("Mission Control.", 18.))
-                .child(muted(format!("{count} {}", tr("ui.active_sessions"))))
+                .child(label(
+                    tr("ui.mission_control"),
+                    18.,
+                    FontWeight::BOLD,
+                    c.theme().foreground,
+                ))
+                .child(label(
+                    &format!("{count} {}", tr("ui.active_sessions")),
+                    11.,
+                    FontWeight::NORMAL,
+                    colors.secondary_text,
+                ))
                 .child(spacer())
-                .child(button(
+                .child(surface_button(
                     "matrix-return",
                     tr("ui.back_to_terminal_esc"),
                     false,
@@ -844,7 +964,12 @@ fn matrix(s: &AppShell, width: f32, height: f32, c: &Ctx) -> AnyElement {
                     |s, _, c| s.navigate(Route::Workspace, c),
                 )),
         )
-        .child(muted(tr("ui.session_snapshots_click_a_card_to")))
+        .child(label(
+            tr("ui.session_snapshots_click_a_card_to"),
+            11.,
+            FontWeight::NORMAL,
+            colors.secondary_text,
+        ))
         .child(
             div()
                 .id("matrix-scroll")

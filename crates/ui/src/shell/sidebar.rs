@@ -148,7 +148,11 @@ pub(super) fn render(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> An
 
 fn full(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> impl IntoElement {
     let theme = cx.theme();
-    let density = Density::at(width);
+    let mut density = Density::at(width);
+    if cfg!(windows) {
+        density.show_session_count = width / shell.prefs().scale.factor() >= 200.;
+    }
+    let colors = shell_colors(cx);
     div()
         .id("sidebar")
         .drag_over::<gpui_kit::ExternalPaths>(|v, _, _, _| {
@@ -171,8 +175,13 @@ fn full(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> impl IntoElemen
         .border_r_1()
         .border_color(theme.sidebar_border)
         .overflow_hidden()
-        .child(identity(width, shell.alert(cx), cx))
-        .child(navigation(shell, density, cx))
+        .child(identity(
+            width,
+            shell.prefs().scale.factor(),
+            shell.alert(cx),
+            cx,
+        ))
+        .child(navigation(shell, width, density, cx))
         .child(
             div()
                 .id("plugin-navigation")
@@ -189,6 +198,11 @@ fn full(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> impl IntoElemen
                     ]
                     .into_iter()
                     .map(|(id, page)| {
+                        let status_id = if id == "sidebar-ip" {
+                            "sidebar-ip-indicator"
+                        } else {
+                            "sidebar-wechat-indicator"
+                        };
                         div()
                             .id(id)
                             .test_support()
@@ -200,13 +214,42 @@ fn full(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> impl IntoElemen
                             .px(ui(6.))
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .rounded(ui(6.))
+                            .gap(ui(5.))
+                            .when(!cfg!(windows), |entry| entry.justify_center())
+                            .rounded(ui(7.))
+                            .when(cfg!(windows), |entry| {
+                                entry
+                                    .border_1()
+                                    .border_color(colors.secondary_text.opacity(0.16))
+                                    .child(icon(
+                                        if id == "sidebar-ip" {
+                                            IconName::Radar
+                                        } else {
+                                            IconName::Radio
+                                        },
+                                        12.,
+                                        theme.muted_foreground,
+                                    ))
+                            })
                             .bg(theme.primary.opacity(0.06))
                             .hover(|el| el.bg(theme.primary.opacity(0.14)))
                             .text_color(theme.foreground)
                             .text_size(ui(11.5))
-                            .child(div().truncate().child(page.title()))
+                            .child(div().min_w_0().truncate().child(page.title()))
+                            .when(cfg!(windows), |entry| {
+                                // An enabled plugin isn't necessarily connected or checked.
+                                // These offline previews have no live connection state.
+                                entry.child(div().flex_1()).child(
+                                    div()
+                                        .id(status_id)
+                                        .test_support()
+                                        .size(ui(5.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(theme.muted_foreground.opacity(0.65)),
+                                )
+                            })
                             .on_click(cx.listener(move |s, _, w, c| {
                                 s.show(super::Panel::Companion(page), w, c)
                             }))
@@ -223,8 +266,16 @@ fn full(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> impl IntoElemen
 
 /// The product's mark, name and slogan. They sit on a lighter band with a soft
 /// glow, above an arc that carries a ruler.
-fn identity(width: f32, lit: Option<Hsla>, cx: &App) -> impl IntoElement {
+fn identity(width: f32, scale: f32, lit: Option<Hsla>, cx: &App) -> impl IntoElement {
     let colors = shell_colors(cx);
+    // Preserve a real interior gutter when the OS snaps the window and
+    // application zoom is high. Width is physical logical pixels, unlike rems.
+    let compact = width / scale < 188.;
+    let (size, gap, name) = if compact {
+        (18., 8., 26.)
+    } else {
+        (21., 12., 32.)
+    };
     div()
         .id("identity")
         .test_support()
@@ -252,13 +303,13 @@ fn identity(width: f32, lit: Option<Hsla>, cx: &App) -> impl IntoElement {
                     div()
                         .flex()
                         .items_center()
-                        .gap(ui(12.))
-                        .child(brand_mark(21., cx).id("identity-mark").test_support())
+                        .gap(ui(gap))
+                        .child(brand_mark(size, cx).id("identity-mark").test_support())
                         .child(
                             div()
                                 .id("identity-name")
                                 .test_support()
-                                .text_size(ui(32.))
+                                .text_size(ui(name))
                                 .line_height(ui(32.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(colors.identity_name)
@@ -519,14 +570,36 @@ fn disc(center: Point<Pixels>, radius: f32) -> Path {
     path.build().expect("a closed polyline is a valid path")
 }
 
-fn navigation(shell: &AppShell, density: Density, cx: &Context<AppShell>) -> impl IntoElement {
-    let hint = density.show_hint.then(|| {
-        t!(
-            "nav.mission_control_hint",
-            count = shell.data.sessions().count()
-        )
-        .replace("⌘⇧M", super::shortcuts::OVERVIEW_KEY)
-    });
+fn navigation(
+    shell: &AppShell,
+    width: f32,
+    density: Density,
+    cx: &Context<AppShell>,
+) -> impl IntoElement {
+    // Keep the full title at high zoom without changing the sidebar's width
+    // or shrinking the user's requested interface type size.
+    let compact = width / shell.prefs().scale.factor() < 188.;
+    let hint = (!cfg!(windows) && density.show_hint)
+        .then(|| t!("matrix.count", count = shell.data.sessions().count()).to_string());
+    let (overview, light) = if cfg!(windows) {
+        let summary = dock::summary(shell.data());
+        match summary {
+            dock::DockSummary::AllReady => (
+                t!("sidebar.overview_ready").to_string(),
+                Some(shell_colors(cx).lamp_ready),
+            ),
+            dock::DockSummary::Running(count) => (
+                t!("sidebar.dock_running_other", count = count).to_string(),
+                Some(shell_colors(cx).lamp_running),
+            ),
+            dock::DockSummary::Waiting(count) => (
+                t!("sidebar.dock_waiting_other", count = count).to_string(),
+                Some(shell_colors(cx).lamp_waiting),
+            ),
+        }
+    } else {
+        (t!("nav.mission_control").to_string(), None)
+    };
     div()
         .id("navigation")
         .test_support()
@@ -535,25 +608,28 @@ fn navigation(shell: &AppShell, density: Density, cx: &Context<AppShell>) -> imp
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(ui(6.))
-        .pl(ui(12.))
-        .pr(ui(12.))
+        .gap(ui(if compact { 4. } else { 6. }))
+        .px(ui(if compact { 8. } else { 12. }))
         .child(nav_button(
             "nav-dashboard",
             IconName::Grid2x2,
             &t!("nav.dashboard"),
             shell.route() == Route::Dashboard,
             None,
+            None,
             Route::Dashboard,
+            compact,
             cx,
         ))
         .child(nav_button(
             "nav-mission-control",
             IconName::Layers,
-            &t!("nav.mission_control"),
+            &overview,
             shell.route() == Route::MissionControl,
             hint,
+            light,
             Route::MissionControl,
+            compact,
             cx,
         ))
 }
@@ -567,12 +643,29 @@ fn nav_button(
     text: &str,
     selected: bool,
     hint: Option<String>,
+    light: Option<Hsla>,
     route: Route,
+    compact: bool,
     cx: &Context<AppShell>,
 ) -> impl IntoElement {
     let theme = cx.theme();
     let colors = shell_colors(cx);
     let has_hint = hint.is_some();
+    let title = text.to_owned();
+    let (content_id, icon_id, label_id) = if route == Route::Dashboard {
+        (
+            "nav-dashboard-content",
+            "nav-dashboard-icon",
+            "nav-dashboard-label",
+        )
+    } else {
+        (
+            "nav-overview-content",
+            "nav-overview-icon",
+            "nav-overview-label",
+        )
+    };
+    let (icon_size, gap) = if compact { (12., 2.5) } else { (14., 4.) };
     div()
         .id(id)
         .test_support()
@@ -582,7 +675,13 @@ fn nav_button(
         .min_w_0()
         .flex()
         .items_center()
-        .px(ui(if has_hint { 8. } else { 4. }))
+        .px(ui(if has_hint {
+            8.
+        } else if compact {
+            2.5
+        } else {
+            4.
+        }))
         .rounded(ui(8.))
         .border_1()
         .border_color(if selected {
@@ -592,41 +691,78 @@ fn nav_button(
         })
         .bg(if selected {
             theme.primary.opacity(0.35)
+        } else if cfg!(windows) && !theme.is_dark() {
+            colors.capsule
         } else {
             theme.button
         })
         .cursor_pointer()
-        .when(!has_hint, |button| button.justify_center())
-        .child(icon(
-            icon_name,
-            14.,
-            if selected {
-                theme.foreground
-            } else {
-                theme.muted_foreground
-            },
-        ))
-        .child(div().w(px(4.)))
         .child(
             div()
+                .id(content_id)
+                .test_support()
+                .flex()
+                .items_center()
+                .w_full()
                 .min_w_0()
-                .truncate()
-                .text_size(ui(12.))
-                .line_height(ui(16.))
-                .text_color(if selected {
-                    theme.foreground
-                } else {
-                    colors.secondary_text
+                .when(!has_hint && light.is_none(), |content| {
+                    content.justify_center()
                 })
-                .child(text.to_string()),
+                .child(
+                    div()
+                        .id(icon_id)
+                        .test_support()
+                        .w(px(icon_size + gap))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(if let Some(light) = light {
+                            div()
+                                .size(ui(7.))
+                                .rounded_full()
+                                .bg(light)
+                                .into_any_element()
+                        } else {
+                            icon(
+                                icon_name,
+                                icon_size,
+                                if selected {
+                                    theme.foreground
+                                } else {
+                                    theme.muted_foreground
+                                },
+                            )
+                            .into_any_element()
+                        }),
+                )
+                .child(
+                    div()
+                        .id(label_id)
+                        .test_support()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(ui(12.))
+                        .line_height(ui(16.))
+                        .text_color(if selected {
+                            theme.foreground
+                        } else {
+                            colors.secondary_text
+                        })
+                        .child(text.to_string()),
+                )
+                .when_some(hint, |content, hint| {
+                    content.child(div().flex_1().min_w(px(6.))).child(mono(
+                        &hint,
+                        11.,
+                        theme.muted_foreground,
+                        cx,
+                    ))
+                }),
         )
-        .when_some(hint, |button, hint| {
-            button.child(div().flex_1().min_w(px(6.))).child(mono(
-                &hint,
-                11.,
-                theme.muted_foreground,
-                cx,
-            ))
+        .when(compact, |button| {
+            button.tooltip(move |w, c| {
+                gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(w, c)
+            })
         })
         .on_click(cx.listener(move |this, _, _, cx| this.navigate(route, cx)))
 }
@@ -661,7 +797,11 @@ fn section_header(shell: &AppShell, density: Density, cx: &Context<AppShell>) ->
         .child(label(
             &t!("sidebar.current_projects"),
             11.,
-            FontWeight::NORMAL,
+            if cfg!(windows) {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            },
             colors.secondary_text,
         ))
         .child(div().w(px(5.)))
@@ -676,11 +816,28 @@ fn section_header(shell: &AppShell, density: Density, cx: &Context<AppShell>) ->
                 .justify_center()
                 .child(mono(&projects.to_string(), 11., theme.muted_foreground, cx)),
         )
-        .child(div().flex_1())
+        .child(
+            if cfg!(windows)
+                && shell
+                    .data()
+                    .focused_project()
+                    .is_some_and(|project| project.collapsed)
+            {
+                div().w(ui(5.))
+            } else {
+                div().flex_1()
+            },
+        )
         .when(density.show_session_count, |header| {
             header
-                .child(mono(&count, 12., colors.secondary_text, cx))
-                .child(div().w(px(2.)))
+                .child(
+                    label(&count, 11., FontWeight::NORMAL, colors.secondary_text)
+                        .id("sidebar-session-count")
+                        .aria_label(count.clone())
+                        .test_support()
+                        .flex_shrink_0(),
+                )
+                .child(div().w(ui(5.)))
         })
         .child(new_session_button(density, cx))
 }
@@ -773,9 +930,12 @@ fn project_list(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                                         &project.path,
                                         index,
                                         position,
-                                        selected
-                                            && position == focused_session
-                                            && shell.route == Route::Workspace,
+                                        (
+                                            selected
+                                                && position == focused_session
+                                                && shell.route == Route::Workspace,
+                                            shell.ui.unread.contains(&session.id),
+                                        ),
                                         &row,
                                         cx,
                                     )
@@ -821,6 +981,7 @@ fn project_card(
         .child(
             div()
                 .id("project-header")
+                .test_support()
                 .hover(|v| v.bg(colors.project_selected_top))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, c| {
@@ -867,20 +1028,76 @@ fn project_card(
                 .child(icon(IconName::Folder, 12., project.tint))
                 .child(div().w(px(4.)))
                 .child(
-                    mono_weight(
-                        &project.name,
-                        13.,
-                        FontWeight::BOLD,
-                        if selected {
+                    {
+                        let ink = if selected {
                             theme.foreground
                         } else {
                             colors.secondary_text
-                        },
-                        cx,
-                    )
+                        };
+                        if cfg!(windows) {
+                            label(&project.name, 14., FontWeight::BOLD, ink)
+                        } else {
+                            mono_weight(&project.name, 13., FontWeight::BOLD, ink, cx)
+                        }
+                    }
                     .flex_1()
                     .min_w_0()
                     .truncate(),
+                )
+                .when(
+                    cfg!(windows) && project.collapsed && !project.sessions.is_empty(),
+                    |header| {
+                        let count = project.sessions.len().to_string();
+                        header.child(
+                            div()
+                                .id(("collapsed-project-count", position))
+                                .test_support()
+                                .aria_label(count.clone())
+                                .mx(ui(4.))
+                                .size(ui(15.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(colors.badge)
+                                .child(label(
+                                    &count,
+                                    10.,
+                                    FontWeight::MEDIUM,
+                                    colors.secondary_text,
+                                )),
+                        )
+                    },
+                )
+                .when(
+                    selected && project.sessions.len() >= 2 && !project.collapsed,
+                    |header| {
+                        header.child(
+                            div()
+                                .id("sidebar-project-matrix")
+                                .test_support()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(ui(22.))
+                                .mr(ui(3.))
+                                .rounded(ui(5.))
+                                .hover(|button| button.bg(colors.target_fill))
+                                .cursor_pointer()
+                                .tooltip(|w, c| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        super::workbench::tr("matrix.command"),
+                                    )
+                                    .build(w, c)
+                                })
+                                .on_click(cx.listener(|this, _, _, c| {
+                                    c.stop_propagation();
+                                    this.toggle_project_matrix(c);
+                                }))
+                                .child(icon(IconName::Grid2x2, 12., colors.unfold_icon)),
+                        )
+                    },
                 )
                 .child(
                     target_button(cx)
@@ -966,7 +1183,25 @@ fn files_row(
                 gpui_kit::linear_color_stop(colors.project_files_bottom, 1.),
             ))
         })
-        .when(selected && files, |el| el.bg(colors.session_selected_top))
+        .when(selected && files, |el| {
+            let el = el.bg(if cfg!(windows) && !theme.is_dark() {
+                colors.target_fill
+            } else {
+                colors.session_selected_top
+            });
+            el.when(cfg!(windows), |el| {
+                el.relative().child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(ui(4.))
+                        .bottom(ui(4.))
+                        .w(ui(2.))
+                        .rounded_full()
+                        .bg(colors.target_ring),
+                )
+            })
+        })
         .child(icon(IconName::PanelLeft, 12., colors.project_tint))
         .child(div().w(px(5.)))
         .child(mono(&t!("sidebar.files"), 12., theme.foreground, cx))
@@ -981,7 +1216,7 @@ fn session_card(
     project_path: &str,
     project: usize,
     position: usize,
-    focused: bool,
+    (focused, unread): (bool, bool),
     row: &Rc<Cell<Option<Bounds<Pixels>>>>,
     cx: &Context<AppShell>,
 ) -> impl IntoElement {
@@ -1005,7 +1240,7 @@ fn session_card(
     // A session that needs the user names its state in the color of that
     // state, and its tile is framed in it too.
     let state = lamp_color(session.status, cx);
-    let attention = needs_user(session.status);
+    let attention = needs_user(session.status) || (cfg!(windows) && session.activity.phase == 10);
     div()
         .id(ElementId::NamedInteger(
             "session-card".into(),
@@ -1041,26 +1276,27 @@ fn session_card(
             el.bg(gpui_kit::linear_gradient(
                 180.,
                 gpui_kit::linear_color_stop(colors.session_selected_top, 0.),
-                gpui_kit::linear_color_stop(colors.session_selected_bottom, 1.),
+                gpui_kit::linear_color_stop(
+                    if cfg!(windows) && !theme.is_dark() {
+                        colors.session_selected_top
+                    } else {
+                        colors.session_selected_bottom
+                    },
+                    1.,
+                ),
             ))
         })
         .child(
             div()
                 .absolute()
                 .top_0()
-                .left(px(13.))
-                .w(px(1.5))
-                .h(px(30.))
-                .bg(line),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(28.5))
-                .left(px(13.))
-                .h(px(1.5))
-                .w(px(19.))
-                .bg(line),
+                .left(ui(11.))
+                .w(ui(18.))
+                .h(ui(30.))
+                .rounded_bl(ui(6.))
+                .border_l_1()
+                .border_b_1()
+                .border_color(line),
         )
         .child(
             div()
@@ -1091,21 +1327,45 @@ fn session_card(
                                 .flex()
                                 .items_center()
                                 .child(
-                                    mono_weight(
+                                    label(
                                         &title,
                                         13.,
-                                        FontWeight::NORMAL,
-                                        colors.secondary_text,
-                                        cx,
+                                        if cfg!(windows) && focused {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        },
+                                        if focused {
+                                            theme.foreground
+                                        } else {
+                                            colors.secondary_text
+                                        },
                                     )
                                     .flex_1()
                                     .min_w_0()
                                     .truncate(),
                                 )
+                                .when(unread, |v| {
+                                    v.child(
+                                        div()
+                                            .id(("session-unread", position))
+                                            .test_support()
+                                            .aria_label(super::workbench::tr(
+                                                "prompt_search.unread",
+                                            ))
+                                            .size(px(6.))
+                                            .mr(ui(4.))
+                                            .rounded_full()
+                                            .bg(colors.lamp_waiting),
+                                    )
+                                })
                                 .child(
                                     mono(
                                         &match session.updated_hours_ago {
                                             0 => super::workbench::tr("ui.now").into(),
+                                            24..48 if cfg!(windows) => {
+                                                super::workbench::tr("sidebar.yesterday").into()
+                                            }
                                             h if h >= 24 => format!("{}d", h / 24),
                                             hours => t!("session.updated_hours_ago", hours = hours)
                                                 .to_string(),
@@ -1127,12 +1387,14 @@ fn session_card(
                                 .mt(ui(5.))
                                 .flex()
                                 .items_center()
-                                .pl(ui(7.))
-                                .gap(ui(7.))
+                                .pl(ui(if cfg!(windows) { 3. } else { 7. }))
+                                .gap(ui(if cfg!(windows) { 5. } else { 7. }))
                                 .when(!shell_session, |v| v.child(lamp(session.status, 6., cx)))
                                 .child(mono(
                                     &if shell_session {
                                         crate::placeholder::SHELL_LABEL.to_string()
+                                    } else if cfg!(windows) && session.activity.phase == 10 {
+                                        super::workbench::tr("sidebar.session_error").into()
                                     } else {
                                         super::details::phase(session)
                                     },
@@ -1144,6 +1406,29 @@ fn session_card(
                                     },
                                     cx,
                                 ))
+                                .when_some(
+                                    session
+                                        .activity
+                                        .model
+                                        .as_deref()
+                                        .filter(|_| cfg!(windows) && !shell_session),
+                                    |v, model| {
+                                        v.child(label(
+                                            "·",
+                                            11.,
+                                            FontWeight::NORMAL,
+                                            colors.secondary_text,
+                                        ))
+                                        .child(
+                                            mono(model, 11., colors.secondary_text, cx)
+                                                .id(("sidebar-session-model", position))
+                                                .aria_label(model)
+                                                .test_support()
+                                                .min_w_0()
+                                                .truncate(),
+                                        )
+                                    },
+                                )
                                 .when_some(session.source.as_ref(), |v, link| {
                                     v.child(
                                         label(

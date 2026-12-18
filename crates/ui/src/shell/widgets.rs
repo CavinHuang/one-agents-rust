@@ -46,7 +46,9 @@ pub(super) fn mono_weight(text: &str, size: f32, weight: FontWeight, color: Hsla
 }
 
 /// How much of the shell shows through the veil a popover lays over it.
-pub(super) const VEIL: f32 = 0.44;
+pub(super) fn modal_veil(c: &App) -> Hsla {
+    gpui_kit::black().opacity(if c.theme().is_dark() { 0.44 } else { 0.28 })
+}
 
 /// A fill that runs from `from` at the left edge to `to` at the right.
 pub(super) fn horizontal(from: Hsla, to: Hsla) -> gpui_kit::Background {
@@ -99,6 +101,16 @@ pub(super) fn initial(letter: &str, size: f32) -> Div {
         .text_size(ui(size))
         .line_height(ui(size * 1.2))
         .child(letter.to_string())
+}
+
+pub(super) fn agent_short_name(agent: &Agent) -> &str {
+    match agent.name.as_str() {
+        "Antigravity" => "Agy",
+        "Claude Code" => "Claude",
+        "Kimi Code" => "Kimi",
+        "MiniMax Code" => "MiniMax",
+        name => name,
+    }
 }
 
 /// Compact marks for the built-in tools.

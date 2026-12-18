@@ -14,7 +14,6 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
     AnyElement, Bounds, Context, Corners, Div, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -29,7 +28,7 @@ use super::{
     prefs::{Locale, Prefs, ThemeModeChoice},
     shortcuts,
     sidebar::brand_mark,
-    widgets::{VEIL, horizontal, icon, label},
+    widgets::{horizontal, icon, label, modal_veil},
 };
 use crate::{
     placeholder::{Agent, Detection},
@@ -138,6 +137,9 @@ pub struct Preview {
     pub rain: u8,
     pub lightning: u8,
     pub ansi: bool,
+    pub terminal_contrast: bool,
+    pub wechat: bool,
+    pub ip: bool,
     pub per_screen: bool,
     pub external_images: bool,
 }
@@ -147,7 +149,10 @@ impl Default for Preview {
         Self {
             rain: 2,
             lightning: 1,
-            ansi: true,
+            ansi: false,
+            terminal_contrast: true,
+            wechat: false,
+            ip: true,
             per_screen: false,
             external_images: false,
         }
@@ -177,7 +182,7 @@ impl Tab {
     ];
 
     /// What the column and the band call the tab.
-    fn name(self) -> String {
+    pub(super) fn name(self) -> String {
         match self {
             Self::Appearance => t!("settings.tab.appearance"),
             Self::General => t!("settings.tab.general"),
@@ -219,7 +224,9 @@ impl Tab {
             Self::Agents => t!("settings.tab.agents_sub"),
             Self::Proxy => t!("ui.preview_only_no_network_request"),
             Self::System => t!("ui.preview_only_no_system_changes"),
-            Self::Plugins => return format!("{} · {}", plugins::wechat(), plugins::ip_check()),
+            Self::Plugins => {
+                return format!("{} · {}", t!("companion.wechat"), plugins::ip_check());
+            }
         }
         .to_string()
     }
@@ -258,7 +265,6 @@ pub struct Settings {
     pub(super) profiles: Vec<super::workbench::Profile>,
     account: Option<accounts::Editor>,
     removal: Option<usize>,
-    permissions_open: bool,
     pub(super) permissions: [u8; 2],
     auth: Option<(usize, bool)>,
     pub(super) profile_backup: Option<(Option<usize>, super::workbench::Profile)>,
@@ -267,7 +273,7 @@ pub struct Settings {
     feedback: Option<String>,
     prefs: Prefs,
     /// Each agent and what the detection found of it.
-    pub(super) synced: [bool; 6],
+    pub(super) synced: [bool; crate::placeholder::TOOL_SLOTS],
     agents: Vec<(Agent, Detection)>,
     tab: Tab,
     /// How far down the sections are scrolled.
@@ -282,6 +288,9 @@ pub struct Settings {
     address: Entity<InputState>,
     /// Reads every keystroke before anything else does, for Escape.
     _interceptor: Subscription,
+    _displays: Subscription,
+    _window_display: Subscription,
+    pub(super) preview_display: Option<gpui_kit::DisplayId>,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -318,16 +327,22 @@ impl Settings {
                 cx.stop_propagation();
             }
         });
+        let refresh = cx.entity().downgrade();
+        let displays = cx.observe_displays(move |_, c| {
+            if let Some(view) = refresh.upgrade() {
+                view.update(c, |_, c| c.notify());
+            }
+        });
+        let window_display = cx.observe_window_display(window, |_, _, c| c.notify());
         Self {
             prefs,
             profiles: Vec::new(),
             account: None,
             removal: None,
-            permissions_open: false,
-            permissions: [0, 1],
+            permissions: [1, 1],
             auth: None,
             profile_backup: None,
-            synced: super::native::DEFAULT_TOOLS,
+            synced: super::native::DEFAULT_SYNCED,
             agents: found,
             font_open: false,
             feedback: None,
@@ -339,6 +354,9 @@ impl Settings {
             bypass,
             address,
             _interceptor: interceptor,
+            _displays: displays,
+            _window_display: window_display,
+            preview_display: None,
         }
     }
 
@@ -482,6 +500,8 @@ impl Settings {
             .flex_shrink_0()
             .flex()
             .flex_col()
+            .rounded_tl(px(RADIUS - FRAME))
+            .rounded_bl(px(RADIUS - FRAME))
             .bg(colors.fill)
             .child(
                 controls::line(&t!("settings.title"), 11., FontWeight::MEDIUM, colors.faint)
@@ -642,7 +662,11 @@ impl Settings {
                         None,
                         cx,
                     ),
-                    cx.listener(|this, _, _, cx| this.update(Prefs::reset_appearance, cx)),
+                    cx.listener(|this, _, _, cx| {
+                        super::screens::reset_looks(cx);
+                        this.preview_display = None;
+                        this.update(Prefs::reset_appearance, cx);
+                    }),
                 ))
         });
         div()
@@ -652,6 +676,7 @@ impl Settings {
             .w_full()
             .h(px(HEADER))
             .flex_shrink_0()
+            .rounded_tr(px(RADIUS - FRAME))
             .bg(colors.header)
             .child(
                 label(&self.tab.name(), 18., FontWeight::BOLD, colors.text)
@@ -684,15 +709,15 @@ impl Settings {
 
     /// The sections of the tab shown, in a window that scrolls when they are
     /// taller than it.
-    fn sections(&self, cx: &mut Context<Self>) -> ObservedElement<Stateful<Div>> {
+    fn sections(&self, window: &Window, cx: &mut Context<Self>) -> ObservedElement<Stateful<Div>> {
         let colors = settings_colors(cx);
         let tab = match self.tab {
-            Tab::Appearance => appearance::render(self, cx).into_any_element(),
+            Tab::Appearance => appearance::render(self, window, cx).into_any_element(),
             Tab::General => general::render(self, cx).into_any_element(),
             Tab::Agents => agents::render(self, cx).into_any_element(),
             Tab::Proxy => general::proxy(self, cx).into_any_element(),
             Tab::System => general::permissions(self, cx).into_any_element(),
-            Tab::Plugins => plugins::render(cx).into_any_element(),
+            Tab::Plugins => plugins::render(self, cx).into_any_element(),
         };
         // The top and the bottom of the sections report where they were
         // painted, so the scroll knows how tall they are one frame later.
@@ -727,6 +752,7 @@ impl Settings {
             .min_w_0()
             .w_full()
             .overflow_hidden()
+            .rounded_br(px(RADIUS - FRAME))
             .bg(colors.body)
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 let delta = event.delta.pixel_delta(window.line_height()).y.as_f32();
@@ -778,11 +804,11 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = settings_colors(cx);
-        let window = window.bounds();
+        let outer = window.bounds();
         let factor = self.prefs.scale.factor();
-        let mut size = fit(window.size);
-        size.width = px((WIDTH * factor).min(window.size.width.as_f32() - MARGIN * 2.));
-        size.height = px((HEIGHT * factor).min(window.size.height.as_f32() - MARGIN * 2.));
+        let mut size = fit(outer.size);
+        size.width = px((WIDTH * factor).min(outer.size.width.as_f32() - MARGIN * 2.));
+        size.height = px((HEIGHT * factor).min(outer.size.height.as_f32() - MARGIN * 2.));
         self.viewport = (size.height.as_f32() - FRAME * 2. - HEADER - RULE - SHADOW).max(0.);
         self.offset = self.clamp(self.offset);
 
@@ -792,7 +818,7 @@ impl Render for Settings {
             .test_support()
             .absolute()
             .inset_0()
-            .bg(cx.theme().background.opacity(VEIL))
+            .bg(modal_veil(cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
@@ -807,10 +833,12 @@ impl Render for Settings {
                         cx.listener(|this, _: &shortcuts::ToggleSettings, _, cx| this.close(cx)),
                     )
                     .absolute()
-                    .left((window.size.width - size.width) / 2.)
-                    .top((window.size.height - size.height) / 2.)
+                    .left((outer.size.width - size.width) / 2.)
+                    .top((outer.size.height - size.height) / 2.)
                     .w(size.width)
                     .h(size.height)
+                    .rounded(px(RADIUS))
+                    .shadow_lg()
                     // A press inside the dialog is not a press outside it.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -852,7 +880,7 @@ impl Render for Settings {
                                             .flex_shrink_0()
                                             .bg(colors.shadow),
                                     )
-                                    .child(self.sections(cx)),
+                                    .child(self.sections(window, cx)),
                             ),
                     )
                     .when_some(self.feedback.clone(), |v, text| {

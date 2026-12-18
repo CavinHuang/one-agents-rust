@@ -5,7 +5,7 @@ use gpui_kit::{Div, rgba};
 use std::time::Duration;
 
 pub(super) struct PendingHandoff {
-    parent: usize,
+    pub(super) parent: usize,
     agent: usize,
     goal: String,
     ready: bool,
@@ -31,8 +31,11 @@ impl AppShell {
         let timer = c.spawn_in(w, async move |view, c| {
             c.background_executor().timer(Duration::from_secs(3)).await;
             let _ = view.update_in(c, |shell, w, c| {
-                // Never steal focus from a form opened while the preview was preparing.
-                if shell.ui.panel.is_none()
+                // During a route change, keep the result for this source
+                // but never steal focus from a file editor, dashboard, matrix
+                // or a form that the user intentionally opened.
+                if shell.route == Route::Workspace
+                    && shell.ui.panel.is_none()
                     && shell.settings.is_none()
                     && shell.palette.is_none()
                     && shell.menu.is_none()
@@ -266,7 +269,11 @@ pub(super) fn banner(s: &AppShell, session: &Session, c: &Ctx) -> Option<Div> {
                 ))
                 .child(button(
                     "skip-handoff",
-                    tr("flow.skip"),
+                    if job.ready {
+                        tr("flow.finish_handoff")
+                    } else {
+                        tr("flow.skip")
+                    },
                     true,
                     c,
                     AppShell::finish_handoff,

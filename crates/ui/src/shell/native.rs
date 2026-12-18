@@ -22,10 +22,15 @@ pub(super) struct MenuState {
     scene: Preset,
     still: bool,
     locale: Locale,
-    installed: [bool; 6],
+    installed: [bool; crate::placeholder::TOOL_SLOTS],
 }
 
-pub(super) const DEFAULT_TOOLS: [bool; 6] = [true, true, true, false, false, true];
+pub(super) const DEFAULT_TOOLS: [bool; crate::placeholder::TOOL_SLOTS] = [
+    true, true, true, false, false, false, false, false, false, true,
+];
+pub(super) const DEFAULT_SYNCED: [bool; crate::placeholder::TOOL_SLOTS] = [
+    true, false, true, false, false, false, false, false, false, true,
+];
 
 /// macOS asks for the application menu before a background window has focus.
 /// Install it once with startup preferences, then track the active window.
@@ -137,7 +142,7 @@ impl MenuState {
             Item::action(tr("ui.next_session"), Next),
             Item::separator(),
             Item::action(tr("ui.toggle_sidebar"), ToggleSidebar),
-            Item::action(tr("ui.mission_control"), OpenOverview),
+            Item::action(tr("matrix.command"), OpenOverview),
             Item::action(tr("menu.usage"), OpenDashboard),
             Item::action(tr("ui.files_and_changes"), Files),
             Item::action(tr("ui.prompt_history"), History),
@@ -235,7 +240,7 @@ mod tests {
         assert!(menus[1].items[3].is_checked());
         assert!(menus[3].items[1].is_checked());
         assert_eq!(menus[4].items.len(), 22);
-        assert_eq!(menus[2].items.len(), 9);
+        assert_eq!(menus[2].items.len(), crate::placeholder::SHELL + 4);
         let Item::Submenu(scene) = &menus[1].items[THEMES.len() + 1] else {
             panic!("missing scene menu")
         };

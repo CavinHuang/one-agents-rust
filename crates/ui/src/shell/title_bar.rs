@@ -40,23 +40,119 @@ const SHEEN_COOL_REACH: f32 = 110. / 127.;
 const SHEEN_WARM: f32 = 0.14;
 const SHEEN_WARM_REACH: f32 = 70. / 127.;
 
-pub(super) fn render(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
+pub(super) fn render(
+    shell: &AppShell,
+    window: &gpui_kit::Window,
+    cx: &Context<AppShell>,
+) -> impl IntoElement {
+    let chrome = if cfg!(windows) {
+        windows_chrome(shell, window, cx).into_any_element()
+    } else {
+        TitleBar::new()
+            .h(px(HEIGHT))
+            .pl(px(LEFT_PADDING))
+            .pr(px(RIGHT_PADDING))
+            .bg(cx.theme().background)
+            .border_color(shell_colors(cx).title_border)
+            .child(left(shell, cx))
+            .child(right(shell, cx))
+            .into_any_element()
+    };
     div()
         .relative()
         .flex_shrink_0()
-        .child(
-            TitleBar::new()
-                .h(px(HEIGHT))
-                .pl(px(LEFT_PADDING))
-                .pr(px(RIGHT_PADDING))
-                .bg(cx.theme().background)
-                .border_color(shell_colors(cx).title_border)
-                .child(left(shell, cx))
-                .child(right(shell, cx)),
-        )
+        .child(chrome)
         .child(center(shell, cx))
 }
 
+/// Do not give Windows HTCAPTION ownership of every child in the custom bar:
+/// a non-client release never delivers the GPUI button click. Only the free
+/// title gap and the three system controls are non-client hit targets.
+fn windows_chrome(
+    shell: &AppShell,
+    window: &gpui_kit::Window,
+    cx: &Context<AppShell>,
+) -> impl IntoElement {
+    use gpui_kit::WindowControlArea;
+    let theme = cx.theme();
+    let colors = shell_colors(cx);
+    let free_start = 282.;
+    let midpoint = window.bounds().size.width.as_f32() * 0.5;
+    let free_width = (midpoint - free_start - 165.).max(0.);
+    div()
+        .flex()
+        .relative()
+        .id("title-bar")
+        .test_support()
+        .items_center()
+        .h(px(HEIGHT))
+        .pl(px(LEFT_PADDING))
+        .pr(px(RIGHT_PADDING))
+        .border_b_1()
+        .border_color(colors.title_border)
+        .bg(theme.background)
+        .child(left(shell, cx))
+        .child(right(shell, cx))
+        .child(windows_controls(window, cx))
+        .when(free_width > 0., |v| {
+            v.child(
+                div()
+                    .id("title-drag-gap")
+                    .test_support()
+                    .absolute()
+                    .left(px(free_start))
+                    .top(px(3.))
+                    .bottom_0()
+                    .w(px(free_width))
+                    .window_control_area(WindowControlArea::Drag),
+            )
+        })
+}
+
+pub(super) fn windows_controls(window: &gpui_kit::Window, cx: &App) -> impl IntoElement {
+    use gpui_kit::WindowControlArea;
+    let theme = cx.theme();
+    div()
+        .id("window-controls")
+        .test_support()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .h_full()
+        .children(
+            [
+                ("minimize", IconName::WindowMinimize, WindowControlArea::Min),
+                if window.is_maximized() {
+                    ("restore", IconName::WindowRestore, WindowControlArea::Max)
+                } else {
+                    ("maximize", IconName::WindowMaximize, WindowControlArea::Max)
+                },
+                ("close", IconName::WindowClose, WindowControlArea::Close),
+            ]
+            .into_iter()
+            .map(|(id, mark, area)| {
+                div()
+                    .id(id)
+                    .test_support()
+                    .h_full()
+                    .w(px(34.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(theme.foreground)
+                    .hover(|v| {
+                        v.bg(if id == "close" {
+                            theme.danger
+                        } else {
+                            theme.secondary_hover
+                        })
+                    })
+                    .window_control_area(area)
+                    .child(icon(mark, 12., theme.foreground))
+            }),
+        )
+}
 fn left(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
     let theme = cx.theme();
     let colors = shell_colors(cx);
@@ -72,6 +168,15 @@ fn left(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(ui(if cfg!(windows) { 8. } else { 18.75 }))
+        .child(
+            Button::new("sidebar-toggle")
+                .ghost()
+                .ml(px(-1.))
+                .mt(ui(1.))
+                .child(panel_icon(colors.toggle_icon))
+                .tooltip(tooltip.to_string())
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+        )
         .when(cfg!(windows), |el| {
             el.child(
                 Button::new("app-menu")
@@ -83,15 +188,6 @@ fn left(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                     })),
             )
         })
-        .child(
-            Button::new("sidebar-toggle")
-                .ghost()
-                .ml(px(-1.))
-                .mt(ui(1.))
-                .child(panel_icon(colors.toggle_icon))
-                .tooltip(tooltip.to_string())
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-        )
         .children(shell.data().focused_project().map(|_| {
             let text = tab_text(shell);
             div()
@@ -135,29 +231,37 @@ fn center(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
         .data()
         .focused_session()
         .and_then(|session| match shell.route() {
-            Route::Workspace | Route::Files if session.agent.name == "Shell" => Some(
-                div()
-                    .id("shell-badge")
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(ui(8.))
-                    .h(ui(28.))
-                    .px(ui(13.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(gpui_kit::rgb(0x191b25))
-                    .child(agent_mark(&session.agent, 13.))
-                    .child(label(
-                        crate::placeholder::SHELL_LABEL,
-                        12.,
-                        FontWeight::SEMIBOLD,
-                        cx.theme().foreground,
-                    ))
-                    .into_any_element(),
-            ),
-            Route::Workspace | Route::Files => {
+            Route::Workspace | Route::Files | Route::ProjectMatrix
+                if session.agent.name == "Shell" =>
+            {
+                Some(
+                    div()
+                        .id("shell-badge")
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .gap(ui(8.))
+                        .h(ui(28.))
+                        .px(ui(13.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(shell_colors(cx).pill_bottom)
+                        .child(agent_mark(&session.agent, 13.))
+                        .child(label(
+                            if cfg!(windows) && shell.route() == Route::ProjectMatrix {
+                                "pwsh"
+                            } else {
+                                crate::placeholder::SHELL_LABEL
+                            },
+                            12.,
+                            FontWeight::SEMIBOLD,
+                            cx.theme().foreground,
+                        ))
+                        .into_any_element(),
+                )
+            }
+            Route::Workspace | Route::Files | Route::ProjectMatrix => {
                 Some(session_group(session, &shell.data().quota, cx).into_any_element())
             }
             Route::MissionControl => Some(
@@ -407,6 +511,7 @@ fn right(shell: &AppShell, cx: &Context<AppShell>) -> impl IntoElement {
                 ),
             ]
             .into_iter()
+            .filter(|(id, _, _)| !on_dashboard || *id != "app-logs")
             .map(|(id, glyph, page)| {
                 Button::new(id)
                     .ghost()

@@ -4,7 +4,6 @@
 //! click outside and once a command ran.
 use crate::shell::widgets::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, Entity, EventEmitter, Focusable as _, FontWeight,
@@ -13,7 +12,7 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-use super::widgets::{VEIL, icon, label, mono, paint_frame};
+use super::widgets::{icon, label, modal_veil, mono, paint_frame};
 use super::{AppShell, Preset, SidebarMode, shortcuts};
 use super::{
     prefs::{Locale, THEMES},
@@ -106,6 +105,7 @@ pub enum CommandId {
     Agent(usize),
     Dashboard,
     Overview,
+    ProjectMatrix,
     Settings,
     ToggleSidebar,
     ToggleRail,
@@ -113,8 +113,16 @@ pub enum CommandId {
     Scene(Preset),
     Project,
     Files,
+    FileWindow,
+    Rename,
+    Next,
+    WeChat,
+    Ip,
     Recent,
     History,
+    PromptSearch,
+    MarkUnread,
+    SettingsTab(super::settings::Tab),
     Previous,
     Find,
     Handoff,
@@ -124,11 +132,16 @@ pub enum CommandId {
     Zoom(i8),
     Language(Locale),
     Theme(usize),
+    ThemeMode(super::prefs::ThemeModeChoice),
     Agents,
     Guide,
     Diagnostics,
     About,
     NewWindow,
+    #[cfg(windows)]
+    OpenOnDisplay,
+    #[cfg(windows)]
+    MoveToDisplay,
     Shortcuts,
     CheckUpdate,
     DataDir,
@@ -214,6 +227,13 @@ pub fn commands(shell: &AppShell) -> Vec<Command> {
         CommandId::Overview,
         t!("palette.overview").to_string(),
         t!("palette.overview_sub").to_string(),
+        None,
+        IconName::Layers,
+    );
+    add(
+        CommandId::ProjectMatrix,
+        tr("matrix.command").into(),
+        tr("matrix.description").into(),
         Some(shortcuts::OVERVIEW_KEY),
         IconName::Grid2x2,
     );
@@ -326,6 +346,87 @@ pub fn commands(shell: &AppShell) -> Vec<Command> {
         };
         add(id, title.into(), description.into(), key, icon);
     }
+    add(
+        CommandId::PromptSearch,
+        tr("prompt_search.title").into(),
+        tr("prompt_search.placeholder").into(),
+        cfg!(windows).then_some(shortcuts::PROMPT_SEARCH_KEY),
+        IconName::Search,
+    );
+    #[cfg(windows)]
+    for (id, placement) in [
+        (CommandId::OpenOnDisplay, super::screens::Placement::Open),
+        (CommandId::MoveToDisplay, super::screens::Placement::Move),
+    ] {
+        add(
+            id,
+            placement.title().into(),
+            placement.description().into(),
+            None,
+            IconName::Monitor,
+        );
+    }
+    if cfg!(windows) {
+        add(
+            CommandId::MarkUnread,
+            tr("prompt_search.mark_unread").into(),
+            tr("prompt_search.unread_hint").into(),
+            Some(shortcuts::UNREAD_KEY),
+            IconName::Bell,
+        );
+    }
+    for tab in [
+        super::settings::Tab::Proxy,
+        super::settings::Tab::System,
+        super::settings::Tab::Plugins,
+    ] {
+        add(
+            CommandId::SettingsTab(tab),
+            tab.name(),
+            String::new(),
+            None,
+            IconName::SlidersHorizontal,
+        );
+    }
+    for (id, title, hint, key, icon) in [
+        (
+            CommandId::FileWindow,
+            "palette.file_window",
+            "palette.file_window_sub",
+            None,
+            IconName::ExternalLink,
+        ),
+        (
+            CommandId::Rename,
+            "ui.rename_session",
+            "terminal.rename_hint",
+            Some(shortcuts::RENAME_KEY),
+            IconName::Pencil,
+        ),
+        (
+            CommandId::Next,
+            "ui.next_session",
+            "palette.next_session_sub",
+            Some(shortcuts::NEXT_KEY),
+            IconName::ChevronRight,
+        ),
+        (
+            CommandId::WeChat,
+            "companion.wechat",
+            "palette.wechat_sub",
+            None,
+            IconName::Link,
+        ),
+        (
+            CommandId::Ip,
+            "companion.ip",
+            "palette.ip_sub",
+            None,
+            IconName::Search,
+        ),
+    ] {
+        add(id, tr(title).into(), tr(hint).into(), key, icon);
+    }
     for (preset, icon) in [
         (Preset::Rainy, IconName::CloudRain),
         (Preset::Fireflies, IconName::Sparkles),
@@ -384,6 +485,19 @@ pub fn commands(shell: &AppShell) -> Vec<Command> {
             l.name(),
             IconName::Settings,
         )
+    }
+    use super::prefs::ThemeModeChoice::{Dark, Light, System};
+    for (mode, key) in [
+        (System, "palette.theme_system"),
+        (Light, "palette.theme_light"),
+        (Dark, "palette.theme_dark"),
+    ] {
+        extra(
+            Group::Themes,
+            CommandId::ThemeMode(mode),
+            tr(key),
+            IconName::Palette,
+        );
     }
     for (i, (name, _, _)) in THEMES.iter().enumerate() {
         extra(Group::Themes, CommandId::Theme(i), name, IconName::Palette)
@@ -753,7 +867,7 @@ impl Render for Palette {
             self.preview(cx);
         }
         let colors = shell_colors(cx);
-        let veil = cx.theme().background.opacity(VEIL);
+        let veil = modal_veil(cx);
         // The list takes what its rows need, up to its own limit and to what
         // the window leaves between the field and the hints.
         let room = (window.bounds().size.height.as_f32()
@@ -1017,7 +1131,15 @@ fn search(
         .items_center()
         .pl(px(SEARCH_LEAD))
         .pr(px(SEARCH_TRAIL))
-        .child(icon(IconName::Command, SEARCH_KEY, colors.palette_accent))
+        .child(icon(
+            if cfg!(target_os = "windows") {
+                IconName::Search
+            } else {
+                IconName::Command
+            },
+            SEARCH_KEY,
+            colors.palette_accent,
+        ))
         .child(div().w(px(AFTER_KEY)).flex_shrink_0())
         .child(
             div()

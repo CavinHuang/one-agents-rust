@@ -15,6 +15,8 @@ icon_assets!(
         Layers,
         Pencil,
         Pin,
+        Radar,
+        Radio,
         RotateCcwClock,
         SlidersHorizontal,
         SlidersVertical,

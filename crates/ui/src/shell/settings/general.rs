@@ -13,11 +13,8 @@ use rust_i18n::t;
 
 use super::{SECTION_GAP, Settings, controls, local};
 use crate::{
-    placeholder::{DATA_DIR, DETECTED_PROXY, DIAGNOSTIC_REPORTS},
-    shell::{
-        prefs::{EdgeStrips, Locale, Prefs, Proxy},
-        widgets::mono,
-    },
+    placeholder::{DATA_DIR, DETECTED_PROXY},
+    shell::prefs::{EdgeStrips, Locale, Prefs, Proxy},
     theme::settings_colors,
 };
 
@@ -35,10 +32,7 @@ const PROXY_SEGMENT: f32 = 28.4;
 const PROXY_PADDING: f32 = 11.;
 const PROXY_GAP: f32 = 7.;
 const PROXY_OVER: f32 = 1.1;
-/// What the small buttons beside a status line stand at, the buttons under
-/// it, the buttons of a row, and the proxy's way to refresh what was found.
-const SMALL_BUTTON: f32 = 27.8;
-const CARD_BUTTON: f32 = 26.5;
+/// The proxy toolbar and status refresh heights.
 const ROW_BUTTON: f32 = 28.;
 const REFRESH: f32 = 25.;
 /// What a field to type in stands at, and the box the proxy's state is in.
@@ -158,29 +152,13 @@ fn workspace(settings: &Settings, cx: &mut Context<Settings>) -> Div {
         ))
         .child(controls::rule(cx))
         .child(controls::row(
-            &t!("settings.edge_strips"),
-            &t!("settings.edge_strips_sub"),
-            strips.into_any_element(),
-            cx,
-        ))
-        .child(controls::rule(cx))
-        .child(toggled(
-            "settings.shell",
-            "settings.shell_sub",
-            prefs.enhanced_shell,
-            "settings-shell",
-            |prefs| prefs.enhanced_shell = !prefs.enhanced_shell,
-            cx,
-        ))
-        .child(controls::rule(cx))
-        .child(controls::row(
             local([
-                "外链图片",
-                "Remote images",
-                "外部圖片",
-                "外部画像",
-                "외부 이미지",
-                "Imágenes externas",
+                "Markdown 自动加载外链图片",
+                "Load remote images in Markdown",
+                "Markdown 自動載入外部圖片",
+                "Markdown の外部画像を読み込む",
+                "Markdown 원격 이미지 불러오기",
+                "Cargar imágenes externas en Markdown",
             ]),
             tr("ui.preview_only_no_network_request"),
             controls::action(
@@ -199,6 +177,22 @@ fn workspace(settings: &Settings, cx: &mut Context<Settings>) -> Div {
                 }),
             )
             .into_any_element(),
+            cx,
+        ))
+        .child(controls::rule(cx))
+        .child(controls::row(
+            &t!("settings.edge_strips"),
+            &t!("settings.edge_strips_sub"),
+            strips.into_any_element(),
+            cx,
+        ))
+        .child(controls::rule(cx))
+        .child(toggled(
+            "settings.shell",
+            "settings.shell_sub",
+            prefs.enhanced_shell,
+            "settings-shell",
+            |prefs| prefs.enhanced_shell = !prefs.enhanced_shell,
             cx,
         ));
     controls::section(
@@ -467,265 +461,364 @@ fn field(
         )
 }
 
-/// What the system lets the application do, and the ways to look after it.
+/// Always-visible permission rows and a separate maintenance group. All
+/// actions stay inside the app; paths and the operating-system states are samples.
 pub(super) fn permissions(settings: &Settings, cx: &mut Context<Settings>) -> Div {
     let colors = settings_colors(cx);
-    let summary = settings
-        .permissions
-        .iter()
-        .copied()
-        .max()
-        .filter(|state| *state >= 2)
-        .or_else(|| settings.permissions.contains(&0).then_some(0));
-    let status = div()
-        .w_full()
-        .py(ui(7.))
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(controls::status(
-            if summary.is_none() {
-                colors.ok
-            } else {
-                colors.neutral
-            },
-            summary
-                .map(permission_text)
-                .unwrap_or_else(|| tr("settings.permissions_ready")),
-            cx,
-        ))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(ui(7.))
-                .child(
-                    controls::button(
-                        "settings-permissions-check",
-                        &t!("settings.permissions_check"),
-                        controls::Emphasis::Normal,
-                        controls::face(SMALL_BUTTON, 10., 12.),
-                        None,
-                        cx,
-                    )
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |s, _, _, c| {
-                        s.feedback(
-                            format!(
-                                "{} · {}",
-                                permission_text(s.permissions[0]),
-                                permission_text(s.permissions[1])
-                            ),
-                            c,
-                        )
-                    })),
-                )
-                .child(
-                    controls::button(
-                        "settings-permissions-details",
-                        &if settings.permissions_open {
-                            tr("ui.collapse").to_owned()
-                        } else {
-                            t!("settings.permissions_details").to_string()
-                        },
-                        controls::Emphasis::Quiet,
-                        controls::face(SMALL_BUTTON, 10., 12.),
-                        None,
-                        cx,
-                    )
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |s, _, _, c| {
-                        s.permissions_open = !s.permissions_open;
-                        c.notify()
-                    })),
-                ),
-        );
-    let buttons = div().flex().flex_wrap().gap(ui(8.)).children([
-        controls::button(
-            "settings-diagnostics",
-            &t!("settings.diagnostics", count = DIAGNOSTIC_REPORTS),
-            controls::Emphasis::Normal,
-            controls::face(CARD_BUTTON, 10., 12.),
-            Some(IconName::FileText),
-            cx,
-        )
-        .cursor_pointer()
-        .on_click(cx.listener(move |_, _, _, c| c.emit(SettingsEvent::Diagnostics))),
-        controls::button(
-            "settings-data-dir",
-            &t!("settings.open_data_dir"),
-            controls::Emphasis::Normal,
-            controls::face(CARD_BUTTON, 10., 12.),
-            Some(IconName::FolderOpen),
-            cx,
-        )
-        .cursor_pointer()
-        .on_click(cx.listener(move |s, _, _, c| s.feedback(DATA_DIR, c))),
-        controls::button(
-            "settings-onboarding",
-            &t!("settings.restart_onboarding"),
-            controls::Emphasis::Normal,
-            controls::face(CARD_BUTTON, 10., 12.),
-            Some(IconName::Sparkles),
-            cx,
-        )
-        .cursor_pointer()
-        .on_click(cx.listener(move |_, _, _, c| c.emit(SettingsEvent::Guide))),
+    let [notify, files] = settings.permissions;
+    let waiting = notify != 1 || files > 1;
+    let summary = if waiting {
+        local([
+            "待处理",
+            "Needs attention",
+            "待處理",
+            "要確認",
+            "확인 필요",
+            "Requiere atención",
+        ])
+    } else {
+        local(["已就绪", "Ready", "已就緒", "準備完了", "준비됨", "Listo"])
+    };
+    let check = local([
+        "重新检查",
+        "Check again",
+        "重新檢查",
+        "再確認",
+        "다시 확인",
+        "Comprobar de nuevo",
     ]);
-    let options = div()
+    let preferences = local([
+        "前往设置 ↗",
+        "Open settings ↗",
+        "前往設定 ↗",
+        "設定を開く ↗",
+        "설정 열기 ↗",
+        "Abrir ajustes ↗",
+    ]);
+    let on_task = local([
+        "任务完成或需要确认时接收通知",
+        "Get a notification when a task finishes or needs confirmation",
+        "任務完成或需要確認時接收通知",
+        "タスクの完了時や確認が必要なときに通知を受け取る",
+        "작업이 완료되거나 확인이 필요할 때 알림 받기",
+        "Recibe un aviso al finalizar una tarea o cuando necesite confirmación",
+    ]);
+    let on_file = local([
+        "打开项目或文件时按需请求访问",
+        "Request access as needed when opening projects or files",
+        "開啟專案或檔案時按需請求存取",
+        "プロジェクトやファイルを開くときに必要に応じてアクセスを要求",
+        "프로젝트나 파일을 열 때 필요한 액세스 요청",
+        "Solicita acceso cuando abras un proyecto o un archivo",
+    ]);
+    let maintenance = local([
+        "诊断与维护",
+        "Diagnostics and maintenance",
+        "診斷與維護",
+        "診断とメンテナンス",
+        "진단 및 유지 관리",
+        "Diagnóstico y mantenimiento",
+    ]);
+    let diagnostics = local([
+        "诊断日志",
+        "Diagnostic logs",
+        "診斷記錄",
+        "診断ログ",
+        "진단 로그",
+        "Registros de diagnóstico",
+    ]);
+    let healthy = local([
+        "无异常",
+        "No issues",
+        "無異常",
+        "異常なし",
+        "이상 없음",
+        "Sin incidencias",
+    ]);
+    let view_logs = local([
+        "查看日志",
+        "View logs",
+        "查看記錄",
+        "ログを表示",
+        "로그 보기",
+        "Ver registros",
+    ]);
+    let data = local([
+        "数据目录",
+        "Data directory",
+        "資料目錄",
+        "データフォルダー",
+        "데이터 폴더",
+        "Carpeta de datos",
+    ]);
+    let folder = local([
+        "打开目录",
+        "Open folder",
+        "開啟目錄",
+        "フォルダーを開く",
+        "폴더 열기",
+        "Abrir carpeta",
+    ]);
+    let guide = local([
+        "新手引导",
+        "Getting started",
+        "新手引導",
+        "はじめに",
+        "시작하기",
+        "Primeros pasos",
+    ]);
+    let guide_help = local([
+        "重新配置外观、Agent 和工作区",
+        "Set up appearance, agents, and workspace again",
+        "重新設定外觀、Agent 和工作區",
+        "外観、エージェント、ワークスペースを再設定",
+        "모양, 에이전트 및 작업 공간 다시 설정",
+        "Vuelve a configurar la apariencia, los agentes y el espacio de trabajo",
+    ]);
+    let reopen = local([
+        "重新打开 →",
+        "Reopen →",
+        "重新開啟 →",
+        "もう一度開く →",
+        "다시 열기 →",
+        "Reabrir →",
+    ]);
+
+    let button = |id, text| {
+        controls::button(
+            id,
+            text,
+            controls::Emphasis::Normal,
+            controls::face(27., 9., 11.),
+            None,
+            cx,
+        )
+    };
+    let row = |icon, title, badge, detail, actions| {
+        let mut heading = div()
+            .flex()
+            .items_center()
+            .gap(ui(7.))
+            .child(controls::line(
+                title,
+                12.5,
+                FontWeight::SEMIBOLD,
+                colors.text,
+            ));
+        if let Some((tone, text)) = badge {
+            heading = heading.child(controls::badge(tone, text, false, false, cx));
+        }
+        div()
+            .w_full()
+            .min_h(ui(60.))
+            .px(ui(12.))
+            .py(ui(8.))
+            .flex()
+            .items_center()
+            .gap(ui(10.))
+            .child(
+                div()
+                    .size(ui(34.))
+                    .flex_shrink_0()
+                    .rounded(ui(8.))
+                    .bg(colors.outline_fill)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::shell::widgets::icon(icon, 15., colors.accent_text)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(ui(5.))
+                    .child(heading)
+                    .child(controls::line(
+                        detail,
+                        11.,
+                        FontWeight::NORMAL,
+                        colors.muted,
+                    )),
+            )
+            .child(actions)
+    };
+    let card = |id| {
+        div()
+            .id(id)
+            .test_support()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .rounded(ui(10.))
+            .border_1()
+            .border_color(colors.card)
+            .bg(colors.fill)
+    };
+    let open_permission = |is_file, label, state, hint| {
+        let action = button(
+            if is_file {
+                "permission-disk"
+            } else {
+                "permission-notify"
+            },
+            preferences,
+        );
+        row(
+            if is_file {
+                IconName::FolderOpen
+            } else {
+                IconName::Bell
+            },
+            label,
+            Some((
+                if state < 2 { colors.ok } else { colors.neutral },
+                permission_text(is_file, state),
+            )),
+            hint,
+            controls::action(
+                action,
+                cx.listener(move |s, _, _, c| {
+                    let state = &mut s.permissions[usize::from(is_file)];
+                    if *state == 3 {
+                        s.feedback(tr("extra.openfail"), c);
+                    } else {
+                        *state = 1;
+                        s.feedback(tr("ui.preview_only_no_system_changes"), c);
+                    }
+                }),
+            )
+            .into_any_element(),
+        )
+    };
+
+    div()
         .w_full()
         .flex()
         .flex_col()
-        .items_start()
-        .child(status)
-        .when(settings.permissions_open, |v| {
-            v.child(
-                div()
-                    .id("permission-rows")
-                    .test_support()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .children([true, false].map(|notifications| {
-                        let (name, state, hint, action) = if notifications {
-                            (
-                                tr("ui.notifications"),
-                                permission_text(settings.permissions[0]),
-                                tr("ui.receive_alerts_when_a_task_needs"),
-                                tr("ui.enable"),
-                            )
-                        } else {
-                            (
-                                tr("ui.file_access"),
-                                permission_text(settings.permissions[1]),
-                                if cfg!(windows) {
-                                    tr("ui.preview_only_permissions_unchanged")
-                                } else {
-                                    tr("ui.full_disk_access_reduces_prompts_for")
-                                },
-                                if cfg!(windows) {
-                                    tr("ui.enable")
-                                } else {
-                                    tr("ui.full_disk_access")
-                                },
-                            )
-                        };
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .py(ui(13.))
-                            .gap(ui(9.))
-                            .when(!notifications, |v| v.border_t_1().border_color(colors.rule))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(ui(6.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .gap(ui(9.))
-                                            .child(controls::line(
-                                                name,
-                                                12.,
-                                                FontWeight::SEMIBOLD,
-                                                colors.text,
-                                            ))
-                                            .child(controls::line(
-                                                state,
-                                                11.,
-                                                FontWeight::NORMAL,
-                                                if settings.permissions[usize::from(!notifications)]
-                                                    == 1
-                                                {
-                                                    colors.ok.text
-                                                } else {
-                                                    colors.muted
-                                                },
-                                            )),
-                                    )
-                                    .child(controls::line(
-                                        hint,
-                                        11.5,
-                                        FontWeight::NORMAL,
-                                        colors.label,
-                                    )),
-                            )
-                            .child(
-                                controls::button(
-                                    if notifications {
-                                        "permission-notify"
-                                    } else {
-                                        "permission-disk"
-                                    },
-                                    action,
-                                    controls::Emphasis::Normal,
-                                    controls::face(28., 9., 12.),
-                                    None,
-                                    cx,
-                                )
-                                .cursor_pointer()
-                                .on_click(cx.listener(
-                                    move |s, _, _, c| {
-                                        let i = usize::from(!notifications);
-                                        if s.permissions[i] == 3 {
-                                            s.feedback(tr("extra.openfail"), c)
-                                        } else {
-                                            s.permissions[i] = 1;
-                                            s.feedback(tr("ui.preview_only_no_system_changes"), c)
-                                        }
-                                    },
-                                )),
-                            )
-                            .child(super::accounts::action(
-                                ("permission-state", usize::from(!notifications)),
-                                &format!("{} ↻", tr("ui.sample")),
-                                false,
-                                cx,
-                                move |s, _, c| {
-                                    let state = &mut s.permissions[usize::from(!notifications)];
-                                    *state = match *state {
-                                        0 | 1 => 2,
-                                        2 => 3,
-                                        _ => 0,
-                                    };
-                                    let message = permission_text(*state);
-                                    s.feedback(message, c)
-                                },
-                            ))
-                    })),
-            )
-        })
-        .child(controls::rule(cx).mt(ui(5.4)))
-        .child(div().h(ui(13.3)))
-        .child(buttons)
         .child(
             div()
-                .mt(ui(15.5))
-                .child(mono(DATA_DIR, 11., colors.faint, cx)),
-        );
-    controls::section(
-        controls::Form {
-            head: controls::Head::Line,
-            width: None,
-            after: 4.,
-            bottom: 4.9,
-        },
-        controls::title_label(&t!("settings.permissions"), cx).into_any_element(),
-        None,
-        options.into_any_element(),
-        cx,
-    )
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(ui(8.))
+                .child(controls::title_label(&t!("settings.permissions"), cx))
+                .child(controls::badge(
+                    if waiting { colors.neutral } else { colors.ok },
+                    summary,
+                    true,
+                    false,
+                    cx,
+                ))
+                .child(div().flex_1())
+                .child(controls::action(
+                    button("settings-permissions-check", check),
+                    cx.listener(|s, _, _, c| {
+                        s.feedback(
+                            format!(
+                                "{} · {} · {}",
+                                permission_text(false, s.permissions[0]),
+                                permission_text(true, s.permissions[1]),
+                                tr("ui.preview_only_no_system_changes")
+                            ),
+                            c,
+                        )
+                    }),
+                )),
+        )
+        .child(
+            card("permission-rows")
+                .mt(ui(7.))
+                .child(open_permission(
+                    false,
+                    tr("ui.notifications"),
+                    notify,
+                    on_task,
+                ))
+                .child(controls::rule(cx))
+                .child(open_permission(true, tr("ui.file_access"), files, on_file)),
+        )
+        .child(
+            div()
+                .mt(ui(21.))
+                .mb(ui(8.))
+                .child(controls::title_label(maintenance, cx)),
+        )
+        .child(
+            card("settings-maintenance")
+                .child(row(
+                    IconName::FileText,
+                    diagnostics,
+                    Some((colors.ok, healthy)),
+                    view_logs,
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(ui(5.))
+                        .child(controls::action(
+                            button("settings-diagnostics", view_logs),
+                            cx.listener(|_, _, _, c| c.emit(SettingsEvent::Diagnostics)),
+                        ))
+                        .child(controls::action(
+                            button("settings-diagnostics-dir", folder),
+                            cx.listener(|s, _, _, c| {
+                                s.feedback(format!("{DATA_DIR} · {}", tr("ui.preview")), c)
+                            }),
+                        ))
+                        .into_any_element(),
+                ))
+                .child(controls::rule(cx))
+                .child(row(
+                    IconName::FolderOpen,
+                    data,
+                    None,
+                    DATA_DIR,
+                    controls::action(
+                        button("settings-data-dir", folder),
+                        cx.listener(|s, _, _, c| {
+                            s.feedback(format!("{DATA_DIR} · {}", tr("ui.preview")), c)
+                        }),
+                    )
+                    .into_any_element(),
+                ))
+                .child(controls::rule(cx))
+                .child(row(
+                    IconName::Sparkles,
+                    guide,
+                    None,
+                    guide_help,
+                    controls::action(
+                        button("settings-onboarding", reopen),
+                        cx.listener(|_, _, _, c| c.emit(SettingsEvent::Guide)),
+                    )
+                    .into_any_element(),
+                )),
+        )
 }
 
-fn permission_text(n: u8) -> &'static str {
-    match n {
-        1 => tr("ui.allowed_in_preview"),
-        2 => tr("extra.denied"),
-        3 => tr("extra.openfail"),
+fn permission_text(is_file: bool, state: u8) -> &'static str {
+    match (is_file, state) {
+        (_, 2) => tr("extra.denied"),
+        (_, 3) => tr("extra.openfail"),
+        (true, _) => local([
+            "按需授权",
+            "On demand",
+            "按需授權",
+            "必要に応じて許可",
+            "필요 시 허용",
+            "Bajo demanda",
+        ]),
+        (false, 1) => local([
+            "已允许",
+            "Allowed",
+            "已允許",
+            "許可済み",
+            "허용됨",
+            "Permitido",
+        ]),
         _ => tr("ui.not_requested"),
     }
 }

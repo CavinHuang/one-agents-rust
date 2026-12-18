@@ -168,7 +168,13 @@ fn files_clean_tree_editor_and_diff(cx: &mut TestAppContext) {
         w.press("cmd-s", c);
         w.click("changes-tab", c);
         w.click(id("file", 0), c);
-        assert!(w.find("preview").visible());
+        assert!(w.find("file-diff-preview").visible());
+        assert!(w.find("diff-inline").visible());
+        w.click("diff-split", c);
+        assert!(w.find("file-diff-rows").visible());
+        assert!(w.find(id("file-diff-new-line", 4)).visible());
+        w.click("diff-inline", c);
+        assert!(w.find(id("file-line", 4)).visible());
         w.click("files-tab", c);
         w.click(id("file", 1), c);
         w.click(id("file-line", 1), c);
@@ -375,7 +381,7 @@ fn markdown_toolbar_find_and_unsaved_exit(cx: &mut TestAppContext) {
         w.click("project-files", c);
         w.click("changes-tab", c);
         w.click(id("file", 0), c);
-        assert!(w.find("preview").visible());
+        assert!(w.find("file-diff-preview").visible());
     })
     .unwrap();
 }
@@ -441,7 +447,9 @@ fn shell_search_counts_each_hit_and_survives_rename(cx: &mut TestAppContext) {
         w.click("find-prev", c);
         assert_eq!(w.find("find-count").label(), Some("2/2"));
         w.right_click(id("session-card", 1), c);
-        assert!(w.try_find(id("menu-entry", 4)).is_none());
+        // Shell has rename, matrix, history and close, not the Agent review/handoff group.
+        assert!(w.find(id("menu-entry", 4)).visible());
+        assert!(w.try_find(id("menu-entry", 6)).is_none());
         w.click(id("menu-entry", 0), c);
     })
     .unwrap();
@@ -500,9 +508,10 @@ fn concurrent_edits_preserve_both_versions_until_the_user_decides(cx: &mut TestA
         w.click("compare-draft", c);
         assert!(w.find("revision-diff").visible());
         w.click("conflict-cancel", c);
-        assert!(w.find("save-edit").visible());
-        w.click("save-edit", c);
+        assert!(w.find("inline-file-conflict").visible());
         w.click("conflict-overwrite", c);
+        assert!(w.find("markdown-source").visible());
+        assert!(w.try_find("inline-file-conflict").is_none());
         w.click("file-copy", c);
         assert_eq!(
             c.read_from_clipboard().unwrap().text().as_deref(),
@@ -941,7 +950,7 @@ fn saved_changes_and_review_keep_the_same_patch_after_later_edits(cx: &mut TestA
 
 #[gpui_kit::test]
 fn pending_handoff_can_cancel_finish_or_lose_its_source(cx: &mut TestAppContext) {
-    for action in ["cancel", "finish", "switch", "escape", "search"] {
+    for action in ["cancel", "finish", "switch", "escape", "search", "files"] {
         let (win, shell) = open_shell(cx, MINIMUM);
         cx.simulate_input(win.into(), "original");
         cx.simulate_keystrokes(win.into(), "enter");
@@ -962,6 +971,7 @@ fn pending_handoff_can_cancel_finish_or_lose_its_source(cx: &mut TestAppContext)
                 "switch" => w.press("cmd-n", c),
                 "escape" => w.press("escape", c),
                 "search" => w.press("cmd-f", c),
+                "files" => w.click("project-files", c),
                 _ => {}
             }
         })
@@ -978,11 +988,19 @@ fn pending_handoff_can_cancel_finish_or_lose_its_source(cx: &mut TestAppContext)
                 w.press("escape", c);
                 w.click("skip-handoff", c);
             }
+            if action == "files" {
+                assert_eq!(shell.read(c).route(), Route::Files);
+                assert!(w.try_find("skip-handoff").is_none());
+                assert_eq!(shell.read(c).data().sessions().count(), 1);
+                w.click("close-files", c);
+                assert!(w.find("skip-handoff").visible());
+                w.click("skip-handoff", c);
+            }
             assert!(w.try_find("skip-handoff").is_none(), "{action}");
             let data = shell.read(c).data();
             assert_eq!(data.projects[0].sessions[0].draft, "unsent");
             match action {
-                "finish" | "search" => assert_eq!(
+                "finish" | "search" | "files" => assert_eq!(
                     data.focused_session().unwrap().prompts,
                     ["original", "new goal"]
                 ),
@@ -1004,6 +1022,8 @@ fn first_task_suggestions_are_editable_and_do_not_submit_on_click(cx: &mut TestA
         w.render_frame(c);
         w.click("change-folder", c);
         w.input("/tmp/demo", c);
+        w.click("panel-confirm", c);
+        assert!(w.find("project-folder-ready").visible());
         w.click("panel-confirm", c);
         assert_eq!(
             shell.read(c).data().focused_project().unwrap().path,
@@ -1323,38 +1343,95 @@ fn choose_the_intended_terminal_link_without_copying_sentence_punctuation(cx: &m
 }
 
 #[gpui_kit::test]
+fn conversation_has_no_mock_usage_bar_but_dashboard_and_quota_still_open(cx: &mut TestAppContext) {
+    use onerust_ui::placeholder::{SessionStatus, Snapshot};
+    let _language = support::lock_language();
+    for (size, status) in [
+        (DESKTOP, SessionStatus::Ready),
+        (MINIMUM, SessionStatus::Running),
+    ] {
+        let mut data = Snapshot::sample();
+        data.projects[0].sessions[0].status = status;
+        data.projects[0].sessions[0].activity.phase = if status == SessionStatus::Running {
+            1
+        } else {
+            0
+        };
+        let (win, shell) = support::open_shell_with(cx, size, data);
+        cx.update_window(win.into(), |_, w, c| {
+            assert!(w.find("terminal-entry").visible());
+            assert!(w.try_find("telemetry").is_none());
+            w.click("sidebar-toggle", c);
+            assert!(w.find("terminal-entry").visible());
+            assert!(w.try_find("telemetry").is_none());
+            w.click("sidebar-toggle", c);
+            w.press("cmd-w", c);
+            assert!(w.find("restore").visible());
+            w.click("restore", c);
+            assert_eq!(
+                shell.read(c).data().focused_session().unwrap().status,
+                status
+            );
+            assert!(w.try_find("telemetry").is_none());
+            w.click("title-quota", c);
+            assert!(shell.read(c).quota_card().is_some());
+            w.click("quota-dashboard", c);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, w, c| {
+            w.render_frame(c);
+            assert_eq!(shell.read(c).route(), Route::Dashboard);
+            assert!(w.try_find("telemetry").is_none());
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn context_snooze_fallback_and_archived_history(cx: &mut TestAppContext) {
-    let (win, shell) = open_shell(cx, MINIMUM);
+    let mut sample = onerust_ui::placeholder::Snapshot::sample();
+    sample.projects[0].sessions[0].activity.context = 89;
+    let (win, shell) = support::open_shell_with(cx, MINIMUM, sample.clone());
     cx.update_window(win.into(), |_, w, c| {
-        w.click("telemetry", c);
-        w.click(id("phase", 2), c);
-        assert_eq!(
-            shell
-                .read(c)
-                .data()
-                .focused_session()
-                .unwrap()
-                .activity
-                .phase,
-            2
-        );
-        w.click("telemetry", c);
-        w.click(id("context", 75), c);
         w.click("snooze", c);
         assert!(w.try_find("snooze").is_none());
-        w.click("telemetry", c);
-        w.click(id("context", 90), c);
+        w.click("terminal-entry", c);
+        w.input("next", c);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(win.into(), "enter");
+    cx.update_window(win.into(), |_, w, c| {
+        w.render_frame(c);
+        let item = shell.read(c).data().focused_session().unwrap();
+        assert_eq!(item.activity.context, 90, "{:?}", item.prompts);
         assert!(w.find("context-handoff").visible());
-        w.click("telemetry", c);
-        w.click(id("context", 98), c);
+        w.remove_window();
+    })
+    .unwrap();
+
+    sample.projects[0].sessions[0].activity.context = 97;
+    let (win, shell) = support::open_shell_with(cx, MINIMUM, sample);
+    cx.update_window(win.into(), |_, w, c| {
+        w.click("terminal-entry", c);
+        w.input("continue", c);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(win.into(), "enter");
+    cx.update_window(win.into(), |_, w, c| {
+        w.render_frame(c);
+        let active = shell.read(c).data().focused_session().unwrap().id;
         assert_eq!(shell.read(c).data().sessions().count(), 2);
         w.press("cmd-w", c);
         w.press("cmd-d", c);
         w.click("history-list", c);
-        w.click(id("history-id", 1), c);
-        assert_eq!(c.read_from_clipboard().unwrap().text().unwrap(), "2");
-        w.click(id("history-open", 1), c);
-        assert_eq!(shell.read(c).data().focused_session().unwrap().id, 1);
+        w.click(id("history-id", active as u64), c);
+        assert_eq!(
+            c.read_from_clipboard().unwrap().text().unwrap(),
+            (active + 1).to_string()
+        );
+        w.click(id("history-open", active as u64), c);
+        assert_eq!(shell.read(c).data().focused_session().unwrap().id, active);
         assert!(w.find("close-prompts").visible());
     })
     .unwrap();
@@ -1368,7 +1445,10 @@ fn reading_outline_and_editor_recovery(cx: &mut TestAppContext) {
         w.click("sample-files", c);
         w.click(id("file", 0), c);
         w.click("reading", c);
-        w.click("outline", c);
+        assert!(
+            w.find("toc").visible(),
+            "the wide reader docks its outline by default"
+        );
         w.click(id("heading", 1), c);
         for i in 1..=4 {
             w.click("file-info", c);
@@ -1446,8 +1526,8 @@ fn windows_shortcuts_dispatch_from_the_workspace_and_settings(cx: &mut TestAppCo
         w.press("ctrl-shift-h", c);
         assert!(w.try_find("workbench-panel").is_none());
         w.press("ctrl-shift-m", c);
-        assert_eq!(shell.read(c).route(), Route::MissionControl);
-        w.press("ctrl-shift-u", c);
+        assert_eq!(shell.read(c).route(), Route::ProjectMatrix);
+        w.press("ctrl-shift-d", c);
         assert_eq!(shell.read(c).route(), Route::Dashboard);
         w.press("ctrl-shift-o", c);
         assert_eq!(shell.read(c).route(), Route::Files);
@@ -1505,6 +1585,8 @@ fn explicit_windows_paths_keep_the_leaf_and_absolute_file_separator(cx: &mut Tes
         w.click("change-folder", c);
         w.input(r"D:\Workspaces\Mock Project\", c);
         w.click("panel-confirm", c);
+        assert!(w.find("project-folder-ready").visible());
+        w.click("panel-confirm", c);
         let project = shell.read(c).data().focused_project().unwrap();
         assert_eq!(project.name, "Mock Project");
         assert_eq!(project.path, r"D:\Workspaces\Mock Project");
@@ -1522,11 +1604,16 @@ fn explicit_windows_paths_keep_the_leaf_and_absolute_file_separator(cx: &mut Tes
 
 #[gpui_kit::test]
 fn pending_input_and_approval_offer_distinct_controls(cx: &mut TestAppContext) {
-    use onerust_ui::placeholder::SessionStatus;
-    let (window, shell) = open_shell(cx, DESKTOP);
+    use onerust_ui::placeholder::{SessionStatus, Snapshot};
+    let mut data = Snapshot::sample();
+    let approval = &mut data.projects[0].sessions[0];
+    approval.status = SessionStatus::Waiting;
+    approval.activity.phase = 8;
+    let mut waiting = approval.clone();
+    waiting.activity.phase = 4;
+    data.projects[0].sessions.push(waiting);
+    let (window, shell) = support::open_shell_with(cx, DESKTOP, data);
     cx.update_window(window.into(), |_, w, c| {
-        w.click("telemetry", c);
-        w.click(id("phase", 8), c);
         assert!(w.find(id("decision", 1)).visible());
         assert!(w.try_find("continue-input").is_none());
         w.click("terminal-entry", c);
@@ -1535,8 +1622,8 @@ fn pending_input_and_approval_offer_distinct_controls(cx: &mut TestAppContext) {
             shell.read(c).data().focused_session().unwrap().status,
             SessionStatus::Waiting
         );
-        w.click("telemetry", c);
-        w.click(id("phase", 4), c);
+        let waiting = shell.read(c).data().projects[0].sessions[1].id;
+        w.click(id("session-card", waiting as u64), c);
         assert!(w.find("continue-input").visible());
         assert!(w.try_find(id("decision", 1)).is_none());
         w.click("continue-input", c);
@@ -1643,6 +1730,733 @@ fn preview_tools_cancel_timeout_retry_and_open_mock_sessions(cx: &mut TestAppCon
         let item = shell.read(c).data().focused_session().unwrap().id;
         w.click(id("preview-session", item as u64), c);
         assert_eq!(shell.read(c).route(), Route::Workspace);
+        assert!(w.try_find("workbench-panel").is_none());
+    })
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn windows_menu_keeps_the_launch_grid_and_panel_actions_at_narrow_scale(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, point, px};
+    use onerust_ui::shell::prefs::{Locale, Scale};
+    let _language = support::lock_language();
+    let (window, shell) = open_shell(cx, MINIMUM);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("app-menu", c);
+        w.click(id("app-scale", 3), c);
+        assert_eq!(shell.read(c).prefs().scale, Scale::ExtraLarge);
+        w.click("app-menu-language", c);
+        w.click(id("app-language", 5), c);
+        assert_eq!(shell.read(c).prefs().locale, Locale::Es);
+        let frame = w.find("workbench-panel").bounds();
+        for key in [
+            id("app-mode", 0),
+            id("app-mode", 2),
+            id("app-agent", 4),
+            id("app-scale", 3),
+        ] {
+            let band = w.find(key).bounds();
+            assert!(band.left() >= frame.left() && band.right() <= frame.right());
+        }
+        w.scroll(
+            "workbench-panel",
+            ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+            c,
+        );
+        assert!(w.find("app-menu-about").visible());
+        w.click("app-menu-remote", c);
+        assert!(w.find("preview-probe").visible());
+        w.press("escape", c);
+        w.click("app-menu", c);
+        w.click(id("app-agent", 1), c);
+        assert_eq!(
+            shell.read(c).data().focused_session().unwrap().agent.name,
+            "Codex"
+        );
+        assert!(w.try_find("workbench-panel").is_none());
+    })
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn sidebar_search_matches_across_projects_without_replacing_drafts(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    onerust_ui::set_locale("en");
+    let mut data = onerust_ui::placeholder::Snapshot::sample();
+    data.projects[0].sessions[0].prompts = vec!["draft search text".into(), "tag other".into()];
+    data.projects[0].sessions[0].draft = "unfinished".into();
+    let mut other = data.projects[0].clone();
+    other.name = "第二个工作区".into();
+    other.path = r"C:\Projects\different".into();
+    other.sessions[0].title = Some("搜索样例".into());
+    other.sessions[0].prompts = vec!["中文搜索样例".into(), "private in memory".into()];
+    other.sessions[0].draft = "also unfinished".into();
+    data.projects.push(other);
+    let (window, shell) = support::open_shell_with(cx, MINIMUM, data);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("sidebar-prompt-search", c);
+        w.input("搜索样例", c);
+        assert!(w.find(id("prompt-search-match", 1)).visible());
+        w.click(id("prompt-search-scope", 1), c);
+        assert!(w.try_find(id("prompt-search-match", 0)).is_none());
+        w.click(id("prompt-search-scope", 0), c);
+        w.click(id("prompt-search-copy", 1), c);
+        assert_eq!(
+            c.read_from_clipboard().unwrap().text().as_deref(),
+            Some("中文搜索样例")
+        );
+        w.click("prompt-search-clear", c);
+        w.input("第二个工作区 中文", c);
+        assert!(w.find(id("prompt-search-match", 0)).visible());
+        assert!(w.try_find(id("prompt-search-match", 1)).is_none());
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window.into(), "enter");
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert_eq!(shell.read(c).data().focused, (1, 0));
+        assert_eq!(
+            shell.read(c).data().projects[0].sessions[0].draft,
+            "unfinished"
+        );
+        assert_eq!(
+            shell.read(c).data().focused_session().unwrap().draft,
+            "also unfinished"
+        );
+        assert!(w.try_find("prompt-search-input").is_none());
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window.into(), "ctrl-shift-f down enter");
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert_eq!(shell.read(c).data().focused, (0, 0));
+        w.press("ctrl-shift-f", c);
+        w.press("escape", c);
+        assert!(w.try_find("prompt-search-input").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn sample_dashboard_coverage_and_sync_failure_are_visible_then_retryable(cx: &mut TestAppContext) {
+    use gpui_kit::base::Root;
+    use onerust_ui::{run::PreviewScenario, shell::AppShell};
+    support::init(cx);
+    let window = cx.open_window(MINIMUM, |w, c| {
+        let shell = c.new(|c| AppShell::preview(PreviewScenario::UsageRefreshFailure, w, c));
+        Root::new(shell, w, c)
+    });
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("nav-dashboard", c);
+        assert!(w.find(id("heat-partial", 0)).visible());
+        assert!(w.find(id("heat-missing", 136)).visible());
+        w.click("usage-refresh", c);
+        assert!(w.find("dashboard-sync").visible());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert!(w.find("dashboard-sync-error").visible());
+        w.click("dashboard-retry", c);
+        assert!(w.find("dashboard-sync").visible());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert!(w.try_find("dashboard-sync-error").is_none());
+        assert!(w.try_find("dashboard-sync").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn empty_preview_starts_the_guide_and_exposes_empty_workspace_and_usage(cx: &mut TestAppContext) {
+    use gpui_kit::base::Root;
+    use onerust_ui::{run::PreviewScenario, shell::AppShell};
+    support::init(cx);
+    let w = cx.open_window(MINIMUM, |w, c| {
+        let shell = c.new(|c| AppShell::preview(PreviewScenario::Empty, w, c));
+        Root::new(shell, w, c)
+    });
+    cx.update_window(w.into(), |_, w, c| {
+        w.render_frame(c);
+        assert!(w.find("guide-theme-next").visible());
+        w.click("skip-guide", c);
+        assert!(w.find("change-folder").visible());
+        w.click("nav-dashboard", c);
+        assert!(w.find("dashboard-empty").visible());
+        assert!(w.try_find(id("heat-partial", 0)).is_none());
+    })
+    .unwrap()
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn additional_agent_uses_the_same_simulated_install_and_launch_flow(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, MINIMUM);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("app-menu", c);
+        assert!(w.find(id("app-agent", 8)).visible());
+        w.click(id("app-agent", 6), c);
+        assert!(w.find("install-confirm").visible());
+        assert_eq!(shell.read(c).data().sessions().count(), 1);
+        w.click("install-confirm", c);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for _ in 0..10 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(125));
+        cx.run_until_parked();
+    }
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        w.press("escape", c);
+        w.click("app-menu", c);
+        w.click(id("app-agent", 6), c);
+        assert_eq!(shell.read(c).data().sessions().count(), 2);
+        assert_eq!(
+            shell.read(c).data().focused_session().unwrap().agent.name,
+            "ZCode"
+        );
+    })
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn reference_shortcuts_separate_unread_current_history_and_global_search(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, MINIMUM);
+    cx.simulate_keystrokes(window.into(), "ctrl-shift-u");
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert_eq!(shell.read(c).route(), Route::Workspace);
+        assert!(w.find(id("session-unread", 0)).visible());
+        w.press("ctrl-shift-h", c);
+        assert!(w.find("close-prompts").visible());
+        assert!(w.try_find("prompt-search-input").is_none());
+        w.press("ctrl-shift-f", c);
+        assert!(w.find("prompt-search-input").visible());
+        w.press("escape", c);
+        assert!(w.find("close-prompts").visible());
+        w.press("escape", c);
+        w.press("ctrl-n", c);
+        w.click(id("session-card", 0), c);
+        assert!(w.try_find(id("session-unread", 0)).is_none());
+        w.press("ctrl-shift-d", c);
+        assert_eq!(shell.read(c).route(), Route::Dashboard);
+    })
+    .unwrap();
+}
+
+#[cfg(not(windows))]
+#[gpui_kit::test]
+fn opening_an_existing_folder_requires_a_separate_launch_confirm(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, DESKTOP);
+    let input = if cfg!(windows) {
+        r"C:\Projects\sample-review"
+    } else {
+        "/tmp/sample-review"
+    };
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("new-session", c);
+        w.click("open-existing", c);
+        w.input(input, c);
+        w.click(id("choose-agent", onerust_ui::placeholder::SHELL as u64), c);
+        w.click("panel-confirm", c);
+        assert!(w.find("project-folder-ready").visible());
+        assert_eq!(shell.read(c).data().projects.len(), 1);
+
+        w.click("project-change-folder", c);
+        assert!(w.try_find("project-folder-ready").is_none());
+        w.input(input, c);
+        w.click("panel-confirm", c);
+        assert!(w.find("project-folder-ready").visible());
+        w.click("panel-confirm", c);
+
+        let data = shell.read(c).data();
+        assert_eq!(data.focused_project().unwrap().path, input);
+        assert_eq!(data.focused_session().unwrap().agent.name, "Shell");
+        assert_eq!(data.projects.len(), 2);
+    })
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn native_folder_picker_keeps_cancel_and_open_as_separate_actions(cx: &mut TestAppContext) {
+    use std::path::PathBuf;
+    let _language = support::lock_language();
+    let (window, shell) = open_shell(cx, DESKTOP);
+    let original = r"C:\OneRust-Fixtures\sample-review";
+    let replacement = r"C:\OneRust-Fixtures\another-preview";
+    let act = |cx: &mut TestAppContext, name| {
+        cx.update_window(window.into(), |_, w, c| {
+            w.render_frame(c);
+            w.click(name, c);
+        })
+        .unwrap()
+    };
+    act(cx, "new-session");
+    act(cx, "open-existing");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories);
+        assert!(!options.files && !options.multiple);
+        None
+    });
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert!(w.try_find("project-folder-ready").is_none());
+        assert!(w.find("open-existing").visible());
+        assert_eq!(shell.read(c).data().projects.len(), 1);
+    })
+    .unwrap();
+
+    act(cx, "open-existing");
+    cx.simulate_path_prompt_response(|_| Some(vec![PathBuf::from(original)]));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert_eq!(w.find("project-folder-ready").label(), Some(original));
+        assert_eq!(shell.read(c).data().projects.len(), 1);
+        assert_eq!(shell.read(c).data().sessions().count(), 1);
+    })
+    .unwrap();
+
+    act(cx, "project-change-folder");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert_eq!(w.find("project-folder-ready").label(), Some(original));
+    })
+    .unwrap();
+
+    act(cx, "project-change-folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![PathBuf::from(replacement)]));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert_eq!(w.find("project-folder-ready").label(), Some(replacement));
+        assert_eq!(shell.read(c).data().projects.len(), 1);
+        w.click("panel-confirm", c);
+        let data = shell.read(c).data();
+        assert_eq!(data.focused_project().unwrap().path, replacement);
+        assert_eq!(data.focused_session().unwrap().agent.name, "Shell");
+        assert_eq!(data.projects.len(), 2);
+    })
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn a_late_folder_choice_never_mutates_a_reopened_project_card(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = open_shell(cx, DESKTOP);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("new-session", c);
+        w.click("open-existing", c);
+        w.press("escape", c);
+        w.click("new-session", c);
+    })
+    .unwrap();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![r"D:\OneRust-Fixtures\stale".into()]));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, c| {
+        w.render_frame(c);
+        assert!(w.find("open-existing").visible());
+        assert!(w.try_find("project-folder-ready").is_none());
+        assert_eq!(shell.read(c).data().projects.len(), 1);
+        assert_eq!(shell.read(c).data().sessions().count(), 1);
+    })
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn folder_picker_result_is_ignored_after_its_parent_window_closes(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (origin, _) = open_shell(cx, DESKTOP);
+    let (separate, separate_shell) = open_shell(cx, DESKTOP);
+    cx.update_window(origin.into(), |_, w, c| {
+        w.click("new-session", c);
+        w.click("open-existing", c);
+        w.remove_window();
+    })
+    .unwrap();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![r"D:\OneRust-Fixtures\closed".into()]));
+    cx.run_until_parked();
+    cx.update_window(separate.into(), |_, w, c| {
+        w.render_frame(c);
+        assert!(w.try_find("project-folder-ready").is_none());
+        assert_eq!(separate_shell.read(c).data().projects.len(), 1);
+        assert_eq!(separate_shell.read(c).data().sessions().count(), 1);
+    })
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn windows_new_window_opens_mock_shell_in_current_project_only(cx: &mut TestAppContext) {
+    use gpui_kit::base::Root;
+    use onerust_ui::shell::AppShell;
+    let (window, shell) = open_shell(cx, DESKTOP);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("new-session", c);
+        w.input("parallel-window-review", c);
+        w.click("panel-confirm", c);
+        w.press("ctrl-shift-n", c);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let next = cx
+        .windows()
+        .into_iter()
+        .find(|handle| *handle != window.into())
+        .expect("new window");
+    cx.update_window(next, |view, _, c| {
+        let Ok(root) = view.downcast::<Root>() else {
+            panic!("wrapped desktop window");
+        };
+        let Ok(opened) = root.read(c).view().clone().downcast::<AppShell>() else {
+            panic!("desktop workbench");
+        };
+        let parent = shell.read(c).data();
+        let child = opened.read(c).data();
+        assert_eq!(
+            child.focused_project().unwrap().name,
+            "parallel-window-review"
+        );
+        assert_eq!(child.sessions().count(), 1);
+        assert_eq!(child.focused_session().unwrap().agent.name, "Shell");
+        assert_eq!(parent.sessions().count(), 2);
+        assert_ne!(parent.focused_session().unwrap().agent.name, "Shell");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn standalone_files_window_keeps_the_main_window_and_guards_its_draft(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, DESKTOP);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("project-files", c);
+        w.click("sample-files", c);
+        w.click("markdown-edit", c);
+        w.click("files-popout", c);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, c| {
+        assert_eq!(shell.read(c).route(), Route::Workspace);
+        assert!(w.find("terminal-entry").visible());
+        w.click("project-files", c);
+        assert_eq!(shell.read(c).route(), Route::Workspace);
+        assert_eq!(c.windows().len(), 2);
+    })
+    .unwrap();
+    let detached = cx.update(|c| {
+        let windows = c.windows();
+        assert_eq!(windows.len(), 2);
+        windows
+            .into_iter()
+            .find(|handle| *handle != window.into())
+            .unwrap()
+    });
+    cx.update_window(detached, |_, w, c| {
+        w.render_frame(c);
+        assert!(w.find("file-window").visible());
+        assert!(w.find("files-tree").visible());
+        assert!(w.try_find("files-popout").is_none());
+        assert!(w.find("markdown-source").visible());
+        w.input("# Unsaved synthetic draft", c);
+        w.click("file-window-return", c);
+        assert_eq!(c.windows().len(), 2);
+        assert!(w.find("markdown-source").visible());
+        w.press(if cfg!(windows) { "ctrl-s" } else { "cmd-s" }, c);
+        // Saving explicitly returns to reading mode; switch back to verify
+        // that docking restores a clean source view.
+        w.click("markdown-edit", c);
+        w.click("file-window-return", c);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, c| {
+        assert_eq!(c.windows().len(), 1);
+        assert_eq!(shell.read(c).route(), Route::Files);
+        assert!(w.find("files-tree").visible());
+        assert!(w.find("markdown-source").visible());
+        w.click("file-copy", c);
+        assert!(
+            c.read_from_clipboard()
+                .and_then(|clip| clip.text())
+                .unwrap()
+                .contains("Unsaved synthetic draft")
+        );
+    })
+    .unwrap();
+}
+
+fn open_detached_sample_files(
+    cx: &mut TestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+) -> gpui_kit::AnyWindowHandle {
+    cx.update_window(window, |_, w, c| {
+        w.click("project-files", c);
+        w.click("sample-files", c);
+        w.click("files-popout", c);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|c| {
+        c.windows()
+            .into_iter()
+            .find(|handle| *handle != window)
+            .expect("detached sample files")
+    })
+}
+
+#[gpui_kit::test]
+fn detached_file_references_append_to_main_without_overwriting_drafts_or_images(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{Image, ImageFormat};
+    let image = std::sync::Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        b"<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>".to_vec(),
+    ));
+    let mut data = onerust_ui::placeholder::Snapshot::sample();
+    data.projects[0].sessions[0].draft = "Original unsent input".into();
+    data.projects[0].sessions[0]
+        .attachments
+        .pending
+        .push(image.clone());
+    let (window, main) = support::open_shell_with(cx, DESKTOP, data);
+    let detached = open_detached_sample_files(cx, window.into());
+    cx.update_window(detached, |_, w, c| {
+        w.click("markdown-edit", c);
+        w.input("Detached Markdown draft", c);
+        w.click(id("file", 1), c);
+        w.click(id("file-line", 1), c);
+        w.click("file-send", c);
+        assert!(w.find("file-window").visible());
+        assert!(w.find("notice").visible());
+        w.click("notice", c);
+        w.click(id("file", 0), c);
+        w.click("resume-draft", c);
+        assert!(w.find("markdown-source").visible());
+        w.click("file-copy", c);
+        assert!(
+            c.read_from_clipboard()
+                .and_then(|clip| clip.text())
+                .unwrap()
+                .contains("Detached Markdown draft")
+        );
+        let data = main.read(c).data();
+        assert_eq!(data.sessions().count(), 1);
+        let session = data.focused_session().unwrap();
+        assert_eq!(
+            session.draft,
+            "Original unsent input\nsrc/main.rs:2-2\n    println!(\"Welcome to OneRust\");"
+        );
+        assert_eq!(
+            session.attachments.pending.as_slice(),
+            std::slice::from_ref(&image)
+        );
+        assert!(session.prompts.is_empty());
+    })
+    .unwrap();
+
+    cx.update_window(window.into(), |_, w, c| {
+        assert!(w.try_find("close-files").is_none());
+        let field = w.find("terminal-entry").bounds();
+        assert!(field.size.height.as_f32() >= 3. * 18., "{field:?}");
+        w.click("terminal-entry", c);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            c,
+        );
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            c,
+        );
+        let copied = c
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap();
+        assert!(
+            copied.starts_with("Original unsent input\nsrc/main.rs:2-2\n"),
+            "{copied:?}"
+        );
+        assert!(
+            main.read(c)
+                .data()
+                .focused_session()
+                .unwrap()
+                .prompts
+                .is_empty()
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn detached_file_references_become_unavailable_when_main_closes(cx: &mut TestAppContext) {
+    use gpui_kit::base::Root;
+    use onerust_ui::shell::AppShell;
+    let (window, main) = open_shell(cx, DESKTOP);
+    let detached = open_detached_sample_files(cx, window.into());
+    cx.update_window(detached, |_, w, c| {
+        w.render_frame(c);
+        assert!(w.find("file-send").visible());
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, w, _| w.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(detached, |view, w, c| {
+        w.render_frame(c);
+        assert!(w.find("file-send-unavailable").visible());
+        assert!(w.try_find("file-send").is_none());
+        w.right_click(id("file", 0), c);
+        assert!(w.find("file-menu-send-unavailable").visible());
+        assert!(w.try_find(id("file-menu", 4)).is_none());
+        let Ok(root) = view.downcast::<Root>() else {
+            panic!("native file window root");
+        };
+        let Ok(shell) = root.read(c).view().clone().downcast::<AppShell>() else {
+            panic!("file window workbench");
+        };
+        assert_eq!(shell.read(c).data().sessions().count(), 0);
+        assert!(
+            main.read(c)
+                .data()
+                .focused_session()
+                .unwrap()
+                .draft
+                .is_empty()
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn pinned_file_window_refuses_to_reference_into_another_project(cx: &mut TestAppContext) {
+    let (window, main) = open_shell(cx, DESKTOP);
+    let detached = open_detached_sample_files(cx, window.into());
+    cx.update_window(detached, |_, w, c| {
+        w.click("file-window-follow", c);
+        assert!(w.find("file-send").visible());
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("new-session", c);
+        w.input("other-synthetic-project", c);
+        w.click("panel-confirm", c);
+        assert_eq!(
+            main.read(c).data().focused_project().unwrap().name,
+            "other-synthetic-project"
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(detached, |_, w, c| {
+        w.render_frame(c);
+        assert!(w.find("file-send-unavailable").visible());
+        assert!(w.try_find("file-send").is_none());
+        let data = main.read(c).data();
+        assert_eq!(data.sessions().count(), 2);
+        assert!(
+            data.projects
+                .iter()
+                .flat_map(|p| &p.sessions)
+                .all(|session| session.draft.is_empty())
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn quick_reference_is_a_nested_menu_at_narrow_windows_and_restores_focus(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = open_shell(cx, MINIMUM);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("app-menu", c);
+        w.click(id("app-scale", 3), c);
+        w.scroll(
+            "workbench-panel",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-1000.))),
+            c,
+        );
+        assert!(w.find("app-menu-keys").visible());
+        w.click("app-menu-keys", c);
+        let keys = w.find("shortcut-reference").bounds();
+        let main = w.find("workbench-panel").bounds();
+        assert!(keys.left() >= main.right() - gpui_kit::px(8.));
+        assert!(keys.right() <= w.bounds().size.width);
+        assert!(keys.bottom() < w.bounds().size.height);
+        assert!(w.find(id("shortcut-reference-row", 12)).visible());
+
+        w.press("left", c);
+        assert!(w.try_find("shortcut-reference").is_none());
+        assert!(w.find("app-menu-keys").visible());
+        w.press("right", c);
+        assert!(w.find("shortcut-reference").visible());
+        w.press("escape", c);
+        assert!(w.find("app-menu-keys").visible());
+        assert!(w.try_find("shortcut-reference").is_none());
+        w.press("escape", c);
+        assert!(w.try_find("workbench-panel").is_none());
+        w.press(if cfg!(windows) { "ctrl-k" } else { "cmd-k" }, c);
+        assert!(shell.read(c).palette().is_some());
+        w.press("escape", c);
+
+        w.click("app-menu", c);
+        w.scroll(
+            "workbench-panel",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-1000.))),
+            c,
+        );
+        w.click("app-menu-keys", c);
+        w.click("shortcut-reference-close", c);
+        assert!(w.try_find("shortcut-reference").is_none());
+        assert!(w.find("app-menu-keys").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn quick_reference_dispatches_the_matrix_from_the_visible_desktop_row(cx: &mut TestAppContext) {
+    let _language = support::lock_language();
+    let (window, shell) = open_shell(cx, DESKTOP);
+    cx.update_window(window.into(), |_, w, c| {
+        w.click("app-menu", c);
+        w.click("app-menu-keys", c);
+        let matrix_row = if cfg!(windows) { 9 } else { 4 };
+        w.click(id("shortcut-reference-row", matrix_row), c);
+        assert_eq!(shell.read(c).route(), Route::ProjectMatrix);
+        assert!(w.try_find("shortcut-reference").is_none());
         assert!(w.try_find("workbench-panel").is_none());
     })
     .unwrap();

@@ -17,7 +17,7 @@ use crate::{
 
 /// The key that leads to the session that waits for the user: Command and a
 /// period. The dock names it beside its message.
-pub const NEXT_WAITING_KEY: &str = super::shortcuts::key("⌘.", "Ctrl+.");
+pub const NEXT_WAITING_KEY: &str = super::shortcuts::key("⌘.", "Ctrl+Shift+.");
 
 /// What the dock tells the user about every session at a glance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,8 +184,14 @@ pub(super) fn render(shell: &AppShell, width: f32, cx: &Context<AppShell>) -> im
         })
         .when(lit.is_some(), |dock| dock.pt(ui(1.)))
         .pr(ui(14.))
-        .child(message)
-        .child(div().flex_1())
+        .when_else(
+            cfg!(windows) && lit.is_none(),
+            |dock| dock.child(super::prompt_search::entry(cx, lamp)),
+            |dock| dock.child(message),
+        )
+        .when(!cfg!(windows) || lit.is_some(), |dock| {
+            dock.child(div().flex_1())
+        })
         .child(
             div()
                 .id("dock-palette")

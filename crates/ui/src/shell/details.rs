@@ -53,58 +53,26 @@ impl AppShell {
         }
     }
 }
-pub(super) fn status(s: &AppShell, item: &Session, c: &Ctx) -> Option<Div> {
-    if item.agent.name == "Shell" && s.ui.background.is_none() {
-        return None;
-    }
-    let count = item.prompts.len();
+/// The installation notice is independent of the conversation and remains
+/// available to reopen while a preview installation is still running.
+pub(super) fn background_install(s: &AppShell, c: &Ctx) -> Option<Div> {
+    let i = s.ui.background?;
     Some(
         row()
             .w_full()
             .flex_shrink_0()
-            .gap(ui(8.))
             .px(ui(10.))
             .h(ui(28.))
-            .bg(rgba(0x15162188))
-            .when(item.agent.name != "Shell", |el| {
-                el.child(click(
-                    row()
-                        .gap(ui(7.))
-                        .flex_1()
-                        .min_w_0()
-                        .child(txt(format!("●  {}", phase(item)), 11., 0x86dcc7))
-                        .child(
-                            muted(format!(
-                                "{} {}%   ·   {} 94%   ·   {} t/s   ·   ${:.3}  ⌃",
-                                tr("extra.context"),
-                                item.activity.context,
-                                tr("dashboard.cache"),
-                                if item.status == SessionStatus::Running {
-                                    42
-                                } else {
-                                    0
-                                },
-                                count as f64 * 0.032
-                            ))
-                            .truncate(),
-                        ),
-                    "telemetry",
+            .bg(shell_colors(c).dock)
+            .child(click(
+                surface_caption(
                     c,
-                    |s, w, c| s.show(Panel::Telemetry, w, c),
-                ))
-            })
-            .when_some(s.ui.background, |el, i| {
-                el.child(click(
-                    muted(format!(
-                        "{} {}%",
-                        s.data.agents[i].name,
-                        s.ui.install_progress * 10
-                    )),
-                    "background-install",
-                    c,
-                    |s, w, c| s.show(Panel::Guide, w, c),
-                ))
-            }),
+                    format!("{} {}%", s.data.agents[i].name, s.ui.install_progress * 10),
+                ),
+                "background-install",
+                c,
+                |s, w, c| s.show(Panel::Guide, w, c),
+            )),
     )
 }
 pub(super) fn warning(item: &Session, c: &Ctx) -> Option<Div> {
@@ -152,102 +120,6 @@ pub(super) fn warning(item: &Session, c: &Ctx) -> Option<Div> {
                 |s, w, c| s.show(Panel::Handoff, w, c),
             )),
     )
-}
-pub(super) fn metrics(s: &AppShell, body: Div, c: &Ctx) -> Div {
-    let Some(item) = s.data.focused_session() else {
-        return body;
-    };
-    let n = item.prompts.len();
-    let a = &item.activity;
-    body.child(muted(format!(
-        "{}   ·   {}   ·   {}",
-        item.agent.name,
-        item.running_for,
-        tr("ui.sample")
-    )))
-    .child(
-        frame()
-            .gap(ui(8.))
-            .p(ui(12.))
-            .child(bold(
-                format!(
-                    "{}  {}%    ·    {} / 200K",
-                    tr("extra.context"),
-                    a.context,
-                    a.context * 2000
-                ),
-                13.,
-            ))
-            .child(
-                div().h(ui(5.)).bg(rgba(0xffffff19)).child(
-                    div()
-                        .h_full()
-                        .w(gpui_kit::relative(a.context as f32 / 100.))
-                        .bg(rgba(0xb7a1ffff)),
-                ),
-            )
-            .child(muted(format!(
-                "{} 94%   ·   {}  {}   ·   {}  {}",
-                tr("dashboard.cache"),
-                tr("ui.input"),
-                n * 1200,
-                tr("ui.output"),
-                n * 260
-            )))
-            .child(muted(format!(
-                "{}  ${:.3}   ·   {}  ${:.3}   ·   {}  {}%",
-                tr("ui.cost"),
-                n as f64 * 0.032,
-                tr("extra.turn"),
-                if n == 0 { 0. } else { 0.032 },
-                tr("ui.account_quota"),
-                s.data.quota.remaining_percent.unwrap_or_default()
-            ))),
-    )
-    .child(muted(tr("extra.phase")))
-    .child(
-        row()
-            .flex_wrap()
-            .gap(ui(5.))
-            .children(phases().into_iter().enumerate().map(|(i, label)| {
-                button(("phase", i), label, a.phase == i, c, move |s, w, c| {
-                    let (p, j) = s.data.focused;
-                    let item = &mut s.data.projects[p].sessions[j];
-                    item.activity.phase = i;
-                    item.status = match i {
-                        1..=3 | 7 | 11 => SessionStatus::Running,
-                        4 | 8 => SessionStatus::Waiting,
-                        5 | 6 | 10 => SessionStatus::Stopped,
-                        _ => SessionStatus::Ready,
-                    };
-                    s.dismiss(w, c)
-                })
-            })),
-    )
-    .child(
-        row()
-            .gap(ui(5.))
-            .child(muted(tr("extra.context")))
-            .children([0, 75, 90, 98].into_iter().map(|n| {
-                button(("context", n), format!("{n}%"), false, c, move |s, w, c| {
-                    let (p, i) = s.data.focused;
-                    let a = &mut s.data.projects[p].sessions[i].activity;
-                    a.context = n;
-                    a.snooze_until = 0;
-                    s.dismiss(w, c);
-                    if n >= 98 {
-                        s.auto_handoff(w, c)
-                    }
-                })
-            })),
-    )
-    .child(button(
-        "metric-dashboard",
-        tr("nav.dashboard"),
-        true,
-        c,
-        |s, _, c| s.navigate(Route::Dashboard, c),
-    ))
 }
 pub(super) fn history(s: &AppShell, body: Div, c: &Ctx) -> Div {
     let current = s.data.focused_session().map(|s| s.id);
@@ -311,8 +183,8 @@ pub(super) fn history(s: &AppShell, body: Div, c: &Ctx) -> Div {
     body.child(list)
 }
 pub(super) fn pricing(body: Div, c: &Ctx) -> Div {
-    body.child(muted(tr("extra.sources")))
-        .child(bold(tr("extra.rates"), 13.))
+    body.child(surface_caption(c, tr("extra.sources")))
+        .child(surface_title(c, tr("extra.rates"), 13.))
         .children(
             [
                 (tr("ui.input"), "3.00"),
@@ -322,12 +194,12 @@ pub(super) fn pricing(body: Div, c: &Ctx) -> Div {
             ]
             .map(|(k, v)| {
                 row()
-                    .child(muted(k))
+                    .child(surface_caption(c, k))
                     .child(spacer())
-                    .child(bold(format!("${v}"), 13.))
+                    .child(surface_title(c, format!("${v}"), 13.))
             }),
         )
-        .child(button(
+        .child(surface_button(
             "pricing-done",
             tr("ui.done"),
             true,
@@ -512,6 +384,29 @@ pub(super) fn samples(_s: &AppShell, body: Div, c: &Ctx) -> Div {
                 s.ui.option = 2;
             },
         ))
+        .child(
+            row().gap(ui(5.)).flex_wrap().children(
+                [tr("ui.notifications"), tr("ui.file_access")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, scope)| {
+                        button(
+                            ("example-permission", i),
+                            scope,
+                            false,
+                            c,
+                            move |s, w, c| {
+                                // Preview a denial without requesting any Windows capability.
+                                s.ui.permissions[i] = 2;
+                                s.toggle_settings(w, c);
+                                if let Some(settings) = s.settings() {
+                                    settings.update(c, |v, c| v.show(settings::Tab::System, c));
+                                }
+                            },
+                        )
+                    }),
+            ),
+        )
         .child(muted(tr("extra.blocked")))
         .child(
             row().gap(ui(5.)).flex_wrap().children(

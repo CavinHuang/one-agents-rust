@@ -65,6 +65,10 @@ pub enum Target {
 /// What choosing an entry of a menu does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
+    OpenInMatrix {
+        project: usize,
+        session: usize,
+    },
     History {
         project: usize,
         session: usize,
@@ -117,6 +121,7 @@ pub enum MenuAction {
 /// One thing a menu offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item {
+    OpenInMatrix,
     History,
     Rename,
     Document,
@@ -148,6 +153,7 @@ impl Item {
     /// color of what it does, and whether it offers more beside the menu.
     fn face(self) -> (&'static str, IconName, bool, bool) {
         match self {
+            Self::OpenInMatrix => ("matrix.open_in_slot", IconName::Split, false, false),
             Self::History => ("menu.history", IconName::RotateCcwClock, false, false),
             Self::Rename => ("menu.rename", IconName::Pencil, false, false),
             Self::Document => ("flow.doc", IconName::Activity, false, false),
@@ -168,6 +174,9 @@ impl Item {
     /// menu, so it has nothing to do here.
     fn action(self, target: Target) -> MenuAction {
         match (self, target) {
+            (Self::OpenInMatrix, Target::Session { project, session }) => {
+                MenuAction::OpenInMatrix { project, session }
+            }
             (Self::History, Target::Session { project, session }) => {
                 MenuAction::History { project, session }
             }
@@ -265,12 +274,20 @@ impl Menu {
     pub(super) fn for_shell(
         project: usize,
         session: usize,
+        has_matrix: bool,
         at: Point<Pixels>,
         c: &mut Context<Self>,
     ) -> Self {
         Self::build(
             Target::Session { project, session },
-            &[&[Item::Rename, Item::History], &[Item::Close]],
+            if has_matrix {
+                &[
+                    &[Item::Rename, Item::OpenInMatrix, Item::History],
+                    &[Item::Close],
+                ]
+            } else {
+                &[&[Item::Rename, Item::History], &[Item::Close]]
+            },
             Vec::new(),
             at,
             c,
