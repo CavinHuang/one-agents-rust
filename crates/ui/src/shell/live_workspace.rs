@@ -2,13 +2,13 @@
 //! `one-pty`, and `one-worktree`). Mounted by default when launching `onerust`
 //! without `--preview=*` flags.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyElement, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Render, Styled, Window,
-    div, prelude::*, px, rgb, rgba,
+    AnyElement, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Render,
+    Styled, Window, div, prelude::*, px, rgb, rgba,
 };
 use one_agents::traits::{AgentDriverKind, AgentProbeResult};
 use one_core::coordinator::{
@@ -25,7 +25,7 @@ use one_worktree::diff::{ChangedFile, FileDiff};
 use crate::runtime::view_model::{
     fold_chat_timeline, session_mode_badge, session_state_label,
 };
-use crate::runtime::{LiveSnapshot, RuntimeBridge};
+use crate::runtime::{LivePrefs, LiveSnapshot, RuntimeBridge};
 use crate::shell::terminal_view;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,16 +40,19 @@ enum ActiveModal {
     AddProject,
     NewSession,
     AgentSettings,
+    ConfirmCleanupWorktree,
     ConfirmQuit,
 }
 
 pub struct LiveWorkspace {
     bridge: Arc<RuntimeBridge>,
+    prefs: LivePrefs,
     snapshot: LiveSnapshot,
     selected_session_id: Option<String>,
     selected_session_events: Vec<EventRecord>,
     active_pty: Option<Arc<PtySessionHandle>>,
     pty_snapshot: ViewportSnapshot,
+    last_pty_grid: Option<(u16, u16)>,
     active_tab: ActiveTab,
     session_changes: Vec<ChangedFile>,
     selected_diff_path: Option<String>,
@@ -78,7 +81,6 @@ pub struct LiveWorkspace {
 
     // Agent probe cache
     codex_probe: Option<AgentProbeResult>,
-    default_session_mode: SessionMode,
 
     focus: FocusHandle,
 }
@@ -91,12 +93,13 @@ impl Focusable for LiveWorkspace {
 
 impl LiveWorkspace {
     pub fn new(bridge: Arc<RuntimeBridge>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let prefs = bridge.load_prefs();
         let snapshot = bridge.load_snapshot().unwrap_or_else(|_| {
             LiveSnapshot::from_records(
                 Vec::new(),
                 Vec::new(),
                 Default::default(),
-                bridge.reconcile_report().clone(),
+                bridge.reconcile_report(),
             )
         });
 
@@ -107,6 +110,10 @@ impl LiveWorkspace {
 
         let mut ws = Self {
             bridge: Arc::clone(&bridge),
+            form_session_mode: prefs.default_session_mode,
+            form_sandbox_mode: prefs.default_sandbox_mode.clone(),
+            form_approval_policy: prefs.default_approval_policy.clone(),
+            prefs,
             snapshot,
             selected_session_id,
             selected_session_events: Vec::new(),
@@ -118,6 +125,7 @@ impl LiveWorkspace {
                 cursor_col: 0,
                 lines: Vec::new(),
             },
+            last_pty_grid: None,
             active_tab: ActiveTab::Workspace,
             session_changes: Vec::new(),
             selected_diff_path: None,
@@ -129,16 +137,12 @@ impl LiveWorkspace {
             form_project_name: String::new(),
             form_project_path: String::new(),
             form_session_project_id,
-            form_session_mode: SessionMode::Chat,
             form_session_title: String::new(),
             form_session_prompt: String::new(),
-            form_sandbox_mode: "workspace-write".to_string(),
-            form_approval_policy: "on-request".to_string(),
             reply_draft: String::new(),
             cli_find_query: String::new(),
             focused_input: None,
             codex_probe: None,
-            default_session_mode: SessionMode::Chat,
             focus: cx.focus_handle(),
         };
 
@@ -153,14 +157,37 @@ impl LiveWorkspace {
         cx.notify();
     }
 
+    fn persist_prefs(&mut self) {
+        if let Err(err) = self.bridge.save_prefs(&self.prefs) {
+            self.error_notice = Some(format!("保存偏好设置失败：{err}"));
+        }
+    }
+
     fn start_background_refresh(&self, cx: &mut Context<Self>) {
         let mut rx = self.bridge.subscribe_events();
         cx.spawn(async move |this, cx| {
             loop {
                 // Poll either a live EventBus notification or a 100ms tick for PTY viewport refresh
-                let _ = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await;
+                let ev_res = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await;
+                let maybe_diff_session = match ev_res {
+                    Ok(Ok(ev))
+                        if matches!(
+                            ev.event_type.as_str(),
+                            "turn_completed" | "item_completed"
+                        ) =>
+                    {
+                        Some(ev.session_id)
+                    }
+                    _ => None,
+                };
+
                 let ok = this.update(cx, |ws, cx| {
                     ws.refresh_from_db();
+                    if let Some(ref sid) = maybe_diff_session {
+                        if ws.selected_session_id.as_deref() == Some(sid.as_str()) {
+                            ws.refresh_selected_diff();
+                        }
+                    }
                     if let Some(ref pty) = ws.active_pty {
                         ws.pty_snapshot = pty.snapshot_lines();
                     }
@@ -200,12 +227,27 @@ impl LiveWorkspace {
         }
     }
 
+    fn refresh_selected_diff(&mut self) {
+        let Some(ref sid) = self.selected_session_id else {
+            return;
+        };
+        if let Ok(changes) = self.bridge.list_session_changes(sid) {
+            self.session_changes = changes;
+        }
+        if let Some(ref rel) = self.selected_diff_path {
+            if let Ok(diff) = self.bridge.get_session_file_diff(sid, rel, 256 * 1024) {
+                self.selected_file_diff = Some(diff);
+            }
+        }
+    }
+
     fn reload_selected_session_data(&mut self, cx: &mut Context<Self>) {
         self.selected_session_events.clear();
         self.session_changes.clear();
         self.selected_diff_path = None;
         self.selected_file_diff = None;
         self.active_pty = None;
+        self.last_pty_grid = None;
 
         let Some(sid) = self.selected_session_id.clone() else {
             return;
@@ -233,6 +275,7 @@ impl LiveWorkspace {
                             ws.pty_snapshot = pty.snapshot_lines();
                         }
                         ws.active_pty = handle;
+                        ws.last_pty_grid = None;
                         cx.notify();
                     }
                 });
@@ -268,6 +311,7 @@ impl LiveWorkspace {
                 self.form_project_path.clear();
                 self.form_session_project_id = Some(proj.id);
                 self.active_modal = ActiveModal::None;
+                self.focused_input = None;
                 self.error_notice = None;
                 self.status_notice = Some(format!("已注册项目：{}", proj.name));
                 self.refresh_from_db();
@@ -305,13 +349,17 @@ impl LiveWorkspace {
             sandbox_mode: self.form_sandbox_mode.clone(),
             approval_policy: self.form_approval_policy.clone(),
             origin: SessionOrigin::Desktop,
-            client_request_id: Some(format!("desktop-create-{}", chrono::Utc::now().timestamp_millis())),
+            client_request_id: Some(format!(
+                "desktop-create-{}",
+                chrono::Utc::now().timestamp_millis()
+            )),
             device_id: Some("desktop".to_string()),
             binary_override: None,
         };
 
         let bridge = Arc::clone(&self.bridge);
         self.active_modal = ActiveModal::None;
+        self.focused_input = None;
         self.form_session_title.clear();
         self.form_session_prompt.clear();
         self.status_notice = Some("正在创建隔离 Worktree 并启动会话...".to_string());
@@ -349,7 +397,10 @@ impl LiveWorkspace {
         let req = SendReplyRequest {
             session_id: sid,
             prompt,
-            client_request_id: Some(format!("desktop-reply-{}", chrono::Utc::now().timestamp_millis())),
+            client_request_id: Some(format!(
+                "desktop-reply-{}",
+                chrono::Utc::now().timestamp_millis()
+            )),
             device_id: Some("desktop".to_string()),
         };
         let bridge = Arc::clone(&self.bridge);
@@ -455,13 +506,16 @@ impl LiveWorkspace {
         let Some(sid) = self.selected_session_id.clone() else {
             return;
         };
+        self.active_modal = ActiveModal::None;
         let bridge = Arc::clone(&self.bridge);
         cx.spawn(async move |this, cx| {
             let res = bridge.cleanup_session_worktree(sid).await;
             let _ = this.update(cx, |ws, cx| {
                 match res {
                     Ok(_) => {
-                        ws.status_notice = Some("已终止进程树、清理 Worktree 并归档会话。".to_string());
+                        ws.error_notice = None;
+                        ws.status_notice =
+                            Some("已终止进程树、清理 Worktree 并归档会话。".to_string());
                         ws.refresh_from_db();
                         ws.selected_session_id = ws
                             .snapshot
@@ -477,6 +531,34 @@ impl LiveWorkspace {
             });
         })
         .detach();
+    }
+
+    fn trigger_cleanup_orphan_worktrees(&mut self, cx: &mut Context<Self>) {
+        let orphans = self.snapshot.reconcile_report.orphan_worktrees.clone();
+        if orphans.is_empty() {
+            return;
+        }
+        let mut removed = 0usize;
+        let mut last_err: Option<String> = None;
+        for path in orphans {
+            match self.bridge.cleanup_orphan_worktree(&path) {
+                Ok(()) => removed += 1,
+                Err(err) => last_err = Some(err.to_string()),
+            }
+        }
+        self.refresh_from_db();
+        if let Some(err) = last_err {
+            self.error_notice = Some(format!("已清理 {removed} 个残留目录，部分失败：{err}"));
+        } else {
+            self.error_notice = None;
+            self.status_notice = Some(format!("已清理 {removed} 个磁盘残留 Worktree 目录。"));
+        }
+        if self.snapshot.reconcile_report.orphaned_session_ids.is_empty()
+            && self.snapshot.reconcile_report.orphan_worktrees.is_empty()
+        {
+            self.show_orphan_banner = false;
+        }
+        cx.notify();
     }
 
     fn load_file_diff(&mut self, rel_path: String, cx: &mut Context<Self>) {
@@ -497,12 +579,54 @@ impl LiveWorkspace {
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
-        // 1. If a text input is focused, route keystrokes into that field
+        let ks = &ev.keystroke;
+        let is_accel = ks.modifiers.control || ks.modifiers.platform;
+
+        // Global CLI search shortcut (Ctrl+F / Cmd+F)
+        if is_accel
+            && ks.key.eq_ignore_ascii_case("f")
+            && self.active_modal == ActiveModal::None
+            && self.active_tab == ActiveTab::Workspace
+            && self
+                .selected_session()
+                .map(|s| s.session_mode == SessionMode::Cli)
+                .unwrap_or(false)
+        {
+            self.focused_input = Some("cli_find");
+            cx.notify();
+            return;
+        }
+
+        // 1. If a text input is focused, route keystrokes & clipboard paste into that field
         if let Some(target) = self.focused_input {
-            let ks = &ev.keystroke;
             if ks.key == "escape" {
                 self.focused_input = None;
                 cx.notify();
+                return;
+            }
+            if is_accel && ks.key.eq_ignore_ascii_case("v") {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let single_line = matches!(
+                        target,
+                        "project_name" | "project_path" | "session_title" | "cli_find"
+                    );
+                    let cleaned = if single_line {
+                        text.replace(['\r', '\n'], "")
+                    } else {
+                        text
+                    };
+                    let buf = match target {
+                        "project_name" => &mut self.form_project_name,
+                        "project_path" => &mut self.form_project_path,
+                        "session_title" => &mut self.form_session_title,
+                        "session_prompt" => &mut self.form_session_prompt,
+                        "reply_draft" => &mut self.reply_draft,
+                        "cli_find" => &mut self.cli_find_query,
+                        _ => return,
+                    };
+                    buf.push_str(&cleaned);
+                    cx.notify();
+                }
                 return;
             }
             if ks.key == "enter" {
@@ -528,7 +652,7 @@ impl LiveWorkspace {
             } else if ks.key == "space" {
                 buf.push(' ');
             } else if let Some(ref ch) = ks.key_char {
-                if !ks.modifiers.control && !ks.modifiers.platform {
+                if !is_accel {
                     buf.push_str(ch);
                 }
             }
@@ -536,9 +660,17 @@ impl LiveWorkspace {
             return;
         }
 
-        // 2. Otherwise, if viewing an active CLI session, forward keystrokes to PTY
+        // 2. Otherwise, if viewing an active CLI session, forward paste & keystrokes to PTY
         if self.active_modal == ActiveModal::None && self.active_tab == ActiveTab::Workspace {
             if let Some(ref pty) = self.active_pty {
+                if is_accel && ks.key.eq_ignore_ascii_case("v") {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        if terminal_view::forward_paste_to_pty(pty, &text) {
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
                 if terminal_view::forward_key_to_pty(pty, ev) {
                     cx.notify();
                 }
@@ -601,7 +733,9 @@ impl LiveWorkspace {
                     )))
                     .child(action_btn("btn-new-session", "+ 新建会话", true).on_click(cx.listener(
                         |ws, _, _, cx| {
-                            ws.form_session_mode = ws.default_session_mode;
+                            ws.form_session_mode = ws.prefs.default_session_mode;
+                            ws.form_sandbox_mode = ws.prefs.default_sandbox_mode.clone();
+                            ws.form_approval_policy = ws.prefs.default_approval_policy.clone();
                             ws.active_modal = ActiveModal::NewSession;
                             ws.focused_input = Some("session_title");
                             ws.error_notice = None;
@@ -782,6 +916,41 @@ impl LiveWorkspace {
         if self.show_orphan_banner {
             let orphaned_n = self.snapshot.reconcile_report.orphaned_session_ids.len();
             let stray_n = self.snapshot.reconcile_report.orphan_worktrees.len();
+            let first_orphaned = self
+                .snapshot
+                .reconcile_report
+                .orphaned_session_ids
+                .first()
+                .cloned();
+
+            let mut banner_actions = div().flex().items_center().gap(px(6.));
+            if let Some(oid) = first_orphaned {
+                banner_actions = banner_actions.child(
+                    action_btn("btn-jump-orphan", "查看待恢复会话", false).on_click(cx.listener(
+                        move |ws, _, _, cx| {
+                            ws.select_session(oid.clone(), cx);
+                        },
+                    )),
+                );
+            }
+            if stray_n > 0 {
+                banner_actions = banner_actions.child(
+                    action_btn("btn-clean-orphan-wt", "清理残留 Worktree", true).on_click(
+                        cx.listener(|ws, _, _, cx| {
+                            ws.trigger_cleanup_orphan_worktrees(cx);
+                        }),
+                    ),
+                );
+            }
+            banner_actions = banner_actions.child(
+                action_btn("btn-dismiss-orphan", "忽略", false).on_click(cx.listener(
+                    |ws, _, _, cx| {
+                        ws.show_orphan_banner = false;
+                        cx.notify();
+                    },
+                )),
+            );
+
             pane = pane.child(
                 div()
                     .w_full()
@@ -794,6 +963,7 @@ impl LiveWorkspace {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.))
                     .child(
                         div()
                             .text_size(px(12.))
@@ -802,12 +972,7 @@ impl LiveWorkspace {
                                 "启动对账提醒：发现 {orphaned_n} 个重启中断会话（已标为待恢复）与 {stray_n} 个磁盘残留 Worktree。"
                             )),
                     )
-                    .child(action_btn("btn-dismiss-orphan", "知道了", false).on_click(cx.listener(
-                        |ws, _, _, cx| {
-                            ws.show_orphan_banner = false;
-                            cx.notify();
-                        },
-                    ))),
+                    .child(banner_actions),
             );
         }
 
@@ -858,7 +1023,10 @@ impl LiveWorkspace {
         );
         let can_resume = matches!(
             sess.state,
-            SessionState::Orphaned | SessionState::Cancelled | SessionState::Failed | SessionState::Completed
+            SessionState::Orphaned
+                | SessionState::Cancelled
+                | SessionState::Failed
+                | SessionState::Completed
         );
 
         let mut header_actions = div().flex().items_center().gap(px(6.));
@@ -874,11 +1042,7 @@ impl LiveWorkspace {
                 action_btn("tab-diff", "文件与 Diff", self.active_tab == ActiveTab::FilesDiff)
                     .on_click(cx.listener(|ws, _, _, cx| {
                         ws.active_tab = ActiveTab::FilesDiff;
-                        if let Some(ref sid) = ws.selected_session_id {
-                            if let Ok(changes) = ws.bridge.list_session_changes(sid) {
-                                ws.session_changes = changes;
-                            }
-                        }
+                        ws.refresh_selected_diff();
                         cx.notify();
                     })),
             );
@@ -899,13 +1063,17 @@ impl LiveWorkspace {
                 })),
             );
         }
-        header_actions = header_actions.child(
-            action_btn("btn-cleanup-wt", "清理 Worktree", false).on_click(cx.listener(
-                |ws, _, _, cx| {
-                    ws.trigger_cleanup_worktree(cx);
-                },
-            )),
-        );
+        if sess.state != SessionState::Archived {
+            header_actions = header_actions.child(
+                action_btn("btn-cleanup-wt", "清理 Worktree", false).on_click(cx.listener(
+                    |ws, _, _, cx| {
+                        ws.active_modal = ActiveModal::ConfirmCleanupWorktree;
+                        ws.focused_input = None;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
 
         pane = pane.child(
             div()
@@ -944,7 +1112,7 @@ impl LiveWorkspace {
         );
 
         match self.active_tab {
-            ActiveTab::FilesDiff => pane = pane.child(self.render_files_diff_tab(cx)),
+            ActiveTab::FilesDiff => pane = pane.child(self.render_files_diff_tab(&sess, cx)),
             ActiveTab::Workspace => match sess.session_mode {
                 SessionMode::Chat => pane = pane.child(self.render_chat_workspace(&sess, cx)),
                 SessionMode::Cli => pane = pane.child(self.render_cli_workspace(&sess, cx)),
@@ -1123,7 +1291,7 @@ impl LiveWorkspace {
                         cx.notify();
                     }))
                     .child(if self.reply_draft.is_empty() {
-                        "输入追问内容（回车发送）...".to_string()
+                        "输入追问内容（支持 Ctrl+V 粘贴，回车发送）...".to_string()
                     } else {
                         self.reply_draft.clone()
                     }),
@@ -1166,33 +1334,62 @@ impl LiveWorkspace {
             ))
             .child(
                 div()
-                    .id("cli-find-input")
-                    .w(px(200.))
-                    .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(6.))
-                    .bg(rgb(0x161b22))
-                    .border_1()
-                    .border_color(if find_focused {
-                        rgb(0x58a6ff)
-                    } else {
-                        rgba(0xffffff22)
-                    })
-                    .text_size(px(11.5))
-                    .text_color(if self.cli_find_query.is_empty() {
-                        rgb(0x6e7681)
-                    } else {
-                        rgb(0xf0f6fc)
-                    })
-                    .on_click(cx.listener(|ws, _, _, cx| {
-                        ws.focused_input = Some("cli_find");
-                        cx.notify();
-                    }))
-                    .child(if self.cli_find_query.is_empty() {
-                        "终端查找高亮...".to_string()
-                    } else {
-                        self.cli_find_query.clone()
-                    }),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(action_btn("btn-cli-ctrl-c", "Ctrl+C", false).on_click(cx.listener(
+                        |ws, _, _, cx| {
+                            if let Some(ref pty) = ws.active_pty {
+                                match pty.send_interrupt() {
+                                    Ok(()) => {
+                                        ws.status_notice = Some("已向终端发送 Ctrl+C。".to_string());
+                                    }
+                                    Err(err) => {
+                                        ws.error_notice = Some(format!("发送 Ctrl+C 失败：{err}"));
+                                    }
+                                }
+                                cx.notify();
+                            }
+                        },
+                    )))
+                    .child(action_btn("btn-cli-copy", "复制输出", false).on_click(cx.listener(
+                        |ws, _, _, cx| {
+                            let plain = terminal_view::viewport_plain_text(&ws.pty_snapshot);
+                            cx.write_to_clipboard(ClipboardItem::new_string(plain));
+                            ws.status_notice = Some("已复制当前终端可视区文本。".to_string());
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        div()
+                            .id("cli-find-input")
+                            .w(px(190.))
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded(px(6.))
+                            .bg(rgb(0x161b22))
+                            .border_1()
+                            .border_color(if find_focused {
+                                rgb(0x58a6ff)
+                            } else {
+                                rgba(0xffffff22)
+                            })
+                            .text_size(px(11.5))
+                            .text_color(if self.cli_find_query.is_empty() {
+                                rgb(0x6e7681)
+                            } else {
+                                rgb(0xf0f6fc)
+                            })
+                            .on_click(cx.listener(|ws, _, _, cx| {
+                                ws.focused_input = Some("cli_find");
+                                cx.notify();
+                            }))
+                            .child(if self.cli_find_query.is_empty() {
+                                "终端查找 (Ctrl+F)...".to_string()
+                            } else {
+                                self.cli_find_query.clone()
+                            }),
+                    ),
             );
 
         div()
@@ -1216,7 +1413,46 @@ impl LiveWorkspace {
             .into_any_element()
     }
 
-    fn render_files_diff_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_files_diff_tab(&self, sess: &SessionRecord, cx: &mut Context<Self>) -> AnyElement {
+        let wt_path = sess.worktree_path.clone();
+        let diff_toolbar = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(0x8b949e))
+                    .child(format!("共 {} 个变更文件", self.session_changes.len())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(action_btn("btn-refresh-diff", "刷新 Diff", false).on_click(
+                        cx.listener(|ws, _, _, cx| {
+                            ws.refresh_selected_diff();
+                            ws.status_notice = Some("已刷新 Worktree 变更列表。".to_string());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(action_btn("btn-open-wt-dir", "打开目录", false).on_click(
+                        cx.listener(move |ws, _, _, cx| {
+                            match RuntimeBridge::open_in_file_manager(Path::new(&wt_path)) {
+                                Ok(()) => {
+                                    ws.status_notice = Some("已在文件管理器中打开 Worktree 目录。".to_string());
+                                }
+                                Err(err) => {
+                                    ws.error_notice = Some(format!("打开目录失败：{err}"));
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            );
+
         let mut left = div()
             .id("live-diff-list")
             .w(px(260.))
@@ -1294,8 +1530,10 @@ impl LiveWorkspace {
             .flex_1()
             .min_h_0()
             .flex()
-            .child(left)
-            .child(right)
+            .flex_col()
+            .gap(px(8.))
+            .child(diff_toolbar)
+            .child(div().flex_1().min_h_0().flex().child(left).child(right))
             .into_any_element()
     }
 
@@ -1322,24 +1560,30 @@ impl LiveWorkspace {
                         .text_color(rgb(0xf0f6fc))
                         .child("注册本地 Git 项目"),
                 )
-                .child(text_field_box(
-                    "input-project-name",
-                    "项目名称",
-                    &self.form_project_name,
-                    self.focused_input == Some("project_name"),
-                ).on_click(cx.listener(|ws, _, _, cx| {
-                    ws.focused_input = Some("project_name");
-                    cx.notify();
-                })))
-                .child(text_field_box(
-                    "input-project-path",
-                    "本地 Git 仓库路径（例如 C:\\code\\my-repo）",
-                    &self.form_project_path,
-                    self.focused_input == Some("project_path"),
-                ).on_click(cx.listener(|ws, _, _, cx| {
-                    ws.focused_input = Some("project_path");
-                    cx.notify();
-                })))
+                .child(
+                    text_field_box(
+                        "input-project-name",
+                        "项目名称",
+                        &self.form_project_name,
+                        self.focused_input == Some("project_name"),
+                    )
+                    .on_click(cx.listener(|ws, _, _, cx| {
+                        ws.focused_input = Some("project_name");
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    text_field_box(
+                        "input-project-path",
+                        "本地 Git 仓库路径（支持 Ctrl+V 粘贴，例如 C:\\code\\my-repo）",
+                        &self.form_project_path,
+                        self.focused_input == Some("project_path"),
+                    )
+                    .on_click(cx.listener(|ws, _, _, cx| {
+                        ws.focused_input = Some("project_path");
+                        cx.notify();
+                    })),
+                )
                 .child(
                     div()
                         .flex()
@@ -1358,106 +1602,44 @@ impl LiveWorkspace {
                             },
                         ))),
                 ),
-            ActiveModal::NewSession => div()
-                .w(px(500.))
-                .p(px(18.))
-                .rounded(px(10.))
-                .bg(rgb(0x161b22))
-                .border_1()
-                .border_color(rgba(0xffffff22))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(0xf0f6fc))
-                        .child("新建会话（独立 Git Worktree 隔离）"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            action_btn(
-                                "mode-chat",
-                                "聊天模式 (App Server)",
-                                self.form_session_mode == SessionMode::Chat,
-                            )
-                            .on_click(cx.listener(|ws, _, _, cx| {
-                                ws.form_session_mode = SessionMode::Chat;
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            action_btn(
-                                "mode-cli",
-                                "CLI 模式 (终端 TUI)",
-                                self.form_session_mode == SessionMode::Cli,
-                            )
-                            .on_click(cx.listener(|ws, _, _, cx| {
-                                ws.form_session_mode = SessionMode::Cli;
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(0x8b949e))
-                        .child("说明：会话创建后模式锁定，不支持中途切换。"),
-                )
-                .child(text_field_box(
-                    "input-sess-title",
-                    "会话标题（可选）",
-                    &self.form_session_title,
-                    self.focused_input == Some("session_title"),
-                ).on_click(cx.listener(|ws, _, _, cx| {
-                    ws.focused_input = Some("session_title");
-                    cx.notify();
-                })))
-                .child(text_field_box(
-                    "input-sess-prompt",
-                    "初始任务 Prompt（可选）",
-                    &self.form_session_prompt,
-                    self.focused_input == Some("session_prompt"),
-                ).on_click(cx.listener(|ws, _, _, cx| {
-                    ws.focused_input = Some("session_prompt");
-                    cx.notify();
-                })))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.))
-                        .child(action_btn("cancel-sess", "取消", false).on_click(cx.listener(
-                            |ws, _, _, cx| {
-                                ws.active_modal = ActiveModal::None;
-                                ws.focused_input = None;
-                                cx.notify();
-                            },
-                        )))
-                        .child(action_btn("confirm-sess", "创建并启动", true).on_click(cx.listener(
-                            |ws, _, _, cx| {
-                                ws.submit_create_session(cx);
-                            },
-                        ))),
-                ),
-            ActiveModal::AgentSettings => {
-                let probe_summary = match &self.codex_probe {
-                    Some(p) => format!(
-                        "路径：{:?}\n版本：{}\n认证：{}\nHooks：{}",
-                        p.binary_path,
-                        p.version.as_deref().unwrap_or("未检测到"),
-                        if p.authenticated { "已配置" } else { "未检测到认证" },
-                        if p.hooks_ready { "就绪" } else { "不可用" },
-                    ),
-                    None => "正在探测本机 Codex CLI...".to_string(),
-                };
+            ActiveModal::NewSession => {
+                let mut proj_row = div().flex().flex_wrap().items_center().gap(px(6.));
+                if self.snapshot.projects.is_empty() {
+                    proj_row = proj_row.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(0xff7b72))
+                            .child("尚未注册项目，请先点击右上角“+ 项目”。"),
+                    );
+                } else {
+                    for p in &self.snapshot.projects {
+                        let pid = p.id.clone();
+                        let active = self.form_session_project_id.as_deref() == Some(p.id.as_str());
+                        proj_row = proj_row.child(
+                            div()
+                                .id(gpui_kit::SharedString::from(format!("pick-proj-{}", p.id)))
+                                .px(px(10.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .bg(if active {
+                                    rgb(0x1f6feb)
+                                } else {
+                                    rgba(0xffffff12)
+                                })
+                                .text_size(px(12.))
+                                .text_color(rgb(0xf0f6fc))
+                                .on_click(cx.listener(move |ws, _, _, cx| {
+                                    ws.form_session_project_id = Some(pid.clone());
+                                    cx.notify();
+                                }))
+                                .child(p.name.clone()),
+                        );
+                    }
+                }
+
                 div()
-                    .w(px(480.))
+                    .w(px(540.))
                     .p(px(18.))
                     .rounded(px(10.))
                     .bg(rgb(0x161b22))
@@ -1471,7 +1653,187 @@ impl LiveWorkspace {
                             .text_size(px(15.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0xf0f6fc))
-                            .child("Agent 驱动与默认模式设置"),
+                            .child("新建会话（独立 Git Worktree 隔离）"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(0x8b949e))
+                            .child("目标项目"),
+                    )
+                    .child(proj_row)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                action_btn(
+                                    "mode-chat",
+                                    "聊天模式 (App Server)",
+                                    self.form_session_mode == SessionMode::Chat,
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.form_session_mode = SessionMode::Chat;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                action_btn(
+                                    "mode-cli",
+                                    "CLI 模式 (终端 TUI)",
+                                    self.form_session_mode == SessionMode::Cli,
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.form_session_mode = SessionMode::Cli;
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(0x8b949e))
+                                    .child("沙箱："),
+                            )
+                            .child(
+                                action_btn(
+                                    "sb-write",
+                                    "workspace-write",
+                                    self.form_sandbox_mode == "workspace-write",
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.form_sandbox_mode = "workspace-write".to_string();
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                action_btn(
+                                    "sb-ro",
+                                    "read-only",
+                                    self.form_sandbox_mode == "read-only",
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.form_sandbox_mode = "read-only".to_string();
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(0x8b949e))
+                                    .child("审批："),
+                            )
+                            .child(
+                                action_btn(
+                                    "ap-req",
+                                    "on-request",
+                                    self.form_approval_policy == "on-request",
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.form_approval_policy = "on-request".to_string();
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                action_btn(
+                                    "ap-never",
+                                    "never",
+                                    self.form_approval_policy == "never",
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.form_approval_policy = "never".to_string();
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(0x8b949e))
+                            .child("说明：会话创建后模式锁定，不支持中途切换。"),
+                    )
+                    .child(
+                        text_field_box(
+                            "input-sess-title",
+                            "会话标题（可选）",
+                            &self.form_session_title,
+                            self.focused_input == Some("session_title"),
+                        )
+                        .on_click(cx.listener(|ws, _, _, cx| {
+                            ws.focused_input = Some("session_title");
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        text_field_box(
+                            "input-sess-prompt",
+                            "初始任务 Prompt（可选，支持 Ctrl+V 粘贴）",
+                            &self.form_session_prompt,
+                            self.focused_input == Some("session_prompt"),
+                        )
+                        .on_click(cx.listener(|ws, _, _, cx| {
+                            ws.focused_input = Some("session_prompt");
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(action_btn("cancel-sess", "取消", false).on_click(cx.listener(
+                                |ws, _, _, cx| {
+                                    ws.active_modal = ActiveModal::None;
+                                    ws.focused_input = None;
+                                    cx.notify();
+                                },
+                            )))
+                            .child(action_btn("confirm-sess", "创建并启动", true).on_click(
+                                cx.listener(|ws, _, _, cx| {
+                                    ws.submit_create_session(cx);
+                                }),
+                            )),
+                    )
+            }
+            ActiveModal::AgentSettings => {
+                let probe_summary = match &self.codex_probe {
+                    Some(p) => format!(
+                        "路径：{:?}\n版本：{}\n认证：{}\nHooks：{}",
+                        p.binary_path,
+                        p.version.as_deref().unwrap_or("未检测到"),
+                        if p.authenticated { "已配置" } else { "未检测到认证" },
+                        if p.hooks_ready { "就绪" } else { "不可用" },
+                    ),
+                    None => "正在探测本机 Codex CLI...".to_string(),
+                };
+                div()
+                    .w(px(500.))
+                    .p(px(18.))
+                    .rounded(px(10.))
+                    .bg(rgb(0x161b22))
+                    .border_1()
+                    .border_color(rgba(0xffffff22))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xf0f6fc))
+                            .child("Agent 驱动与默认偏好设置（自动持久化）"),
                     )
                     .child(
                         div()
@@ -1491,10 +1853,11 @@ impl LiveWorkspace {
                                 action_btn(
                                     "def-chat",
                                     "默认：聊天模式",
-                                    self.default_session_mode == SessionMode::Chat,
+                                    self.prefs.default_session_mode == SessionMode::Chat,
                                 )
                                 .on_click(cx.listener(|ws, _, _, cx| {
-                                    ws.default_session_mode = SessionMode::Chat;
+                                    ws.prefs.default_session_mode = SessionMode::Chat;
+                                    ws.persist_prefs();
                                     cx.notify();
                                 })),
                             )
@@ -1502,10 +1865,83 @@ impl LiveWorkspace {
                                 action_btn(
                                     "def-cli",
                                     "默认：CLI 模式",
-                                    self.default_session_mode == SessionMode::Cli,
+                                    self.prefs.default_session_mode == SessionMode::Cli,
                                 )
                                 .on_click(cx.listener(|ws, _, _, cx| {
-                                    ws.default_session_mode = SessionMode::Cli;
+                                    ws.prefs.default_session_mode = SessionMode::Cli;
+                                    ws.persist_prefs();
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(0x8b949e))
+                                    .child("默认沙箱："),
+                            )
+                            .child(
+                                action_btn(
+                                    "def-sb-write",
+                                    "workspace-write",
+                                    self.prefs.default_sandbox_mode == "workspace-write",
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.prefs.default_sandbox_mode = "workspace-write".to_string();
+                                    ws.persist_prefs();
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                action_btn(
+                                    "def-sb-ro",
+                                    "read-only",
+                                    self.prefs.default_sandbox_mode == "read-only",
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.prefs.default_sandbox_mode = "read-only".to_string();
+                                    ws.persist_prefs();
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(0x8b949e))
+                                    .child("默认审批："),
+                            )
+                            .child(
+                                action_btn(
+                                    "def-ap-req",
+                                    "on-request",
+                                    self.prefs.default_approval_policy == "on-request",
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.prefs.default_approval_policy = "on-request".to_string();
+                                    ws.persist_prefs();
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                action_btn(
+                                    "def-ap-never",
+                                    "never",
+                                    self.prefs.default_approval_policy == "never",
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.prefs.default_approval_policy = "never".to_string();
+                                    ws.persist_prefs();
                                     cx.notify();
                                 })),
                             ),
@@ -1530,6 +1966,60 @@ impl LiveWorkspace {
                                 cx.listener(|ws, _, _, cx| {
                                     ws.active_modal = ActiveModal::None;
                                     cx.notify();
+                                }),
+                            )),
+                    )
+            }
+            ActiveModal::ConfirmCleanupWorktree => {
+                let (title, branch, path) = self
+                    .selected_session()
+                    .map(|s| {
+                        (
+                            s.title.clone(),
+                            s.worktree_branch.clone(),
+                            s.worktree_path.clone(),
+                        )
+                    })
+                    .unwrap_or_default();
+                div()
+                    .w(px(460.))
+                    .p(px(18.))
+                    .rounded(px(10.))
+                    .bg(rgb(0x161b22))
+                    .border_1()
+                    .border_color(rgba(0xf8514966))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xff7b72))
+                            .child("确认清理 Worktree 并归档会话？"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(0xe6edf3))
+                            .child(format!(
+                                "会话：{title}\n分支：{branch}\n目录：{path}\n\n此操作将终止关联子进程、删除隔离 Worktree 及其未提交变更，并将该会话归档（历史记录保留只读）。"
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(action_btn("cancel-cleanup-wt", "取消", false).on_click(
+                                cx.listener(|ws, _, _, cx| {
+                                    ws.active_modal = ActiveModal::None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(action_btn("confirm-cleanup-wt", "确认清理并归档", true).on_click(
+                                cx.listener(|ws, _, _, cx| {
+                                    ws.trigger_cleanup_worktree(cx);
                                 }),
                             )),
                     )
@@ -1600,6 +2090,21 @@ impl LiveWorkspace {
 impl Render for LiveWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_window_title("OneRust");
+
+        // Sync active CLI PTY dimensions when window bounds change
+        if self.active_tab == ActiveTab::Workspace {
+            if let Some(ref pty) = self.active_pty {
+                let vp = window.viewport_size();
+                let approx_w = (f32::from(vp.width) - 270.0 - 28.0).max(320.0);
+                let approx_h = (f32::from(vp.height) - 42.0 - 150.0).max(200.0);
+                let grid = terminal_view::estimate_terminal_grid(approx_w, approx_h);
+                if self.last_pty_grid != Some(grid) {
+                    let _ = pty.resize(grid.0, grid.1);
+                    self.last_pty_grid = Some(grid);
+                }
+            }
+        }
+
         let mut root = div()
             .id("live-workspace-root")
             .track_focus(&self.focus)

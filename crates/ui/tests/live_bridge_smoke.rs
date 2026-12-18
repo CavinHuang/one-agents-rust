@@ -1,6 +1,7 @@
 //! M2 desktop runtime bridge end-to-end verification tests.
-//! Exercises `RuntimeBridge`, `LiveSnapshot`, Chat timeline folding, CAS approvals,
-//! CLI PTY structured viewport snapshots, worktree diff APIs, and graceful shutdown.
+//! Exercises `RuntimeBridge`, `LiveSnapshot`, `LivePrefs`, orphan worktree safety,
+//! Chat timeline folding, CAS approvals, CLI PTY viewport helpers, worktree diff APIs,
+//! and graceful shutdown.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,8 +10,10 @@ use std::time::Duration;
 
 use one_core::coordinator::{CreateSessionRequest, DecideApprovalRequest, SendReplyRequest};
 use one_core::model::{AgentKind, ApprovalDecision, SessionMode, SessionOrigin, SessionState};
+use one_pty::snapshot::ViewportSnapshot;
 use onerust_ui::runtime::view_model::fold_chat_timeline;
-use onerust_ui::runtime::{AppPaths, RuntimeBridge};
+use onerust_ui::runtime::{AppPaths, LivePrefs, RuntimeBridge};
+use onerust_ui::shell::terminal_view;
 use tempfile::TempDir;
 
 fn init_git_repo(dir: &Path) {
@@ -203,4 +206,75 @@ fn live_runtime_bridge_drives_chat_cli_diff_and_graceful_shutdown() {
         .unwrap();
     assert_eq!(arch_chat.state, SessionState::Archived);
     assert_eq!(arch_cli.state, SessionState::Archived);
+}
+
+#[test]
+fn prefs_persistence_and_orphan_worktree_cleanup_safety() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::from_root(temp.path().join("OneRustData"));
+    let bridge = RuntimeBridge::initialize(paths.clone(), None).unwrap();
+
+    // 1. LivePrefs roundtrip
+    let mut prefs = bridge.load_prefs();
+    assert_eq!(prefs, LivePrefs::default());
+    prefs.default_session_mode = SessionMode::Cli;
+    prefs.default_sandbox_mode = "read-only".to_string();
+    prefs.default_approval_policy = "never".to_string();
+    prefs.hide_to_tray_notice_shown = true;
+    bridge.save_prefs(&prefs).unwrap();
+
+    let loaded = bridge.load_prefs();
+    assert_eq!(loaded, prefs);
+
+    // 2. Orphan worktree cleanup refuses paths outside worktrees_root
+    let outside_dir = temp.path().join("outside-do-not-delete");
+    fs::create_dir_all(&outside_dir).unwrap();
+    let err = bridge.cleanup_orphan_worktree(&outside_dir).unwrap_err();
+    assert!(
+        err.to_string().contains("outside worktrees_root"),
+        "unexpected error: {err}"
+    );
+    assert!(outside_dir.exists());
+
+    // 3. Orphan worktree cleanup deletes stray directory inside worktrees_root and updates report
+    let stray = paths.worktrees_root.join("proj1234").join("sess9999");
+    fs::create_dir_all(&stray).unwrap();
+    fs::write(stray.join("leftover.txt"), "stale").unwrap();
+
+    let found = bridge.rescan_orphan_worktrees().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(bridge.reconcile_report().orphan_worktrees.len(), 1);
+
+    bridge.cleanup_orphan_worktree(&stray).unwrap();
+    assert!(!stray.exists());
+    assert!(bridge.reconcile_report().orphan_worktrees.is_empty());
+}
+
+#[test]
+fn terminal_view_grid_estimation_and_plain_text_copy() {
+    let (cols, rows) = terminal_view::estimate_terminal_grid(960.0, 600.0);
+    assert!((80..=160).contains(&cols), "unexpected cols: {cols}");
+    assert!((24..=45).contains(&rows), "unexpected rows: {rows}");
+
+    let (min_cols, min_rows) = terminal_view::estimate_terminal_grid(50.0, 50.0);
+    assert_eq!(min_cols, 40);
+    assert_eq!(min_rows, 10);
+
+    let snap = ViewportSnapshot {
+        cols: 80,
+        rows: 5,
+        cursor_row: 1,
+        cursor_col: 0,
+        lines: vec![
+            "$ cargo check".into(),
+            "Finished dev profile".into(),
+            "".into(),
+            "   ".into(),
+            "".into(),
+        ],
+    };
+    assert_eq!(
+        terminal_view::viewport_plain_text(&snap),
+        "$ cargo check\nFinished dev profile"
+    );
 }

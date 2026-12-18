@@ -1,6 +1,9 @@
+use std::collections::HashSet;
+use std::fs;
 use std::future::Future;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, RwLock};
 
 use gpui_kit::Global;
 use one_agents::registry::AgentRegistry;
@@ -20,6 +23,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::broadcast;
 
 use crate::runtime::paths::AppPaths;
+use crate::runtime::prefs::LivePrefs;
 use crate::runtime::view_model::LiveSnapshot;
 
 /// Global bridge held on GPUI `App` that owns the background Tokio runtime and
@@ -29,7 +33,7 @@ pub struct RuntimeBridge {
     rt: Arc<Runtime>,
     paths: AppPaths,
     coordinator: Arc<SessionCoordinator>,
-    reconcile_report: Arc<StartupReconcileReport>,
+    reconcile_report: Arc<RwLock<StartupReconcileReport>>,
 }
 
 impl Global for RuntimeBridge {}
@@ -67,7 +71,7 @@ impl RuntimeBridge {
             rt: Arc::new(rt),
             paths,
             coordinator,
-            reconcile_report: Arc::new(reconcile_report),
+            reconcile_report: Arc::new(RwLock::new(reconcile_report)),
         })
     }
 
@@ -79,8 +83,113 @@ impl RuntimeBridge {
         &self.coordinator
     }
 
-    pub fn reconcile_report(&self) -> &StartupReconcileReport {
-        &self.reconcile_report
+    pub fn reconcile_report(&self) -> StartupReconcileReport {
+        self.reconcile_report
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn load_prefs(&self) -> LivePrefs {
+        LivePrefs::load(&self.paths.root)
+    }
+
+    pub fn save_prefs(&self, prefs: &LivePrefs) -> Result<(), CoreError> {
+        prefs
+            .save(&self.paths.root)
+            .map_err(|e| CoreError::Runtime(format!("failed to save desktop preferences: {e}")))
+    }
+
+    /// Rescans `worktrees_root` against active SQLite session paths and updates
+    /// the cached `reconcile_report.orphan_worktrees` list.
+    pub fn rescan_orphan_worktrees(&self) -> Result<Vec<PathBuf>, CoreError> {
+        let sessions = self.coordinator.db().list_sessions()?;
+        let known: HashSet<PathBuf> = sessions
+            .into_iter()
+            .filter(|s| !s.worktree_path.is_empty())
+            .map(|s| PathBuf::from(s.worktree_path))
+            .collect();
+        let orphans = one_worktree::scan_orphans(&self.paths.worktrees_root, &known)
+            .map_err(|e| CoreError::Runtime(format!("failed to scan orphan worktrees: {e}")))?;
+        if let Ok(mut guard) = self.reconcile_report.write() {
+            guard.orphan_worktrees = orphans.clone();
+        }
+        Ok(orphans)
+    }
+
+    /// Safely deletes an orphan worktree directory strictly inside `worktrees_root`,
+    /// rejecting any path that escapes the managed root.
+    pub fn cleanup_orphan_worktree(&self, path: &Path) -> Result<(), CoreError> {
+        let canon_root = fs::canonicalize(&self.paths.worktrees_root).map_err(|e| {
+            CoreError::Runtime(format!("failed to canonicalize worktrees_root: {e}"))
+        })?;
+        let canon_target = fs::canonicalize(path).map_err(|e| {
+            CoreError::Runtime(format!(
+                "failed to canonicalize orphan worktree {}: {e}",
+                path.display()
+            ))
+        })?;
+
+        if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
+            return Err(CoreError::Runtime(format!(
+                "refusing to delete path outside worktrees_root: {}",
+                path.display()
+            )));
+        }
+
+        fs::remove_dir_all(&canon_target).map_err(|e| {
+            CoreError::Runtime(format!(
+                "failed to delete orphan worktree {}: {e}",
+                canon_target.display()
+            ))
+        })?;
+
+        // Clean up empty parent project bucket if it became empty
+        if let Some(parent) = canon_target.parent() {
+            if parent != canon_root && parent.starts_with(&canon_root) {
+                let _ = fs::remove_dir(parent);
+            }
+        }
+
+        let _ = self.rescan_orphan_worktrees();
+        Ok(())
+    }
+
+    /// Opens a local directory in the OS native file manager.
+    pub fn open_in_file_manager(path: &Path) -> Result<(), CoreError> {
+        if !path.exists() {
+            return Err(CoreError::Runtime(format!(
+                "directory does not exist: {}",
+                path.display()
+            )));
+        }
+
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            let mut c = Command::new("explorer.exe");
+            c.arg(path);
+            c
+        };
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = Command::new("open");
+            c.arg(path);
+            c
+        };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let mut cmd = {
+            let mut c = Command::new("xdg-open");
+            c.arg(path);
+            c
+        };
+
+        cmd.spawn().map_err(|e| {
+            CoreError::Runtime(format!(
+                "failed to open directory {} in file manager: {e}",
+                path.display()
+            ))
+        })?;
+        Ok(())
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<EventRecord> {
@@ -118,7 +227,7 @@ impl RuntimeBridge {
             projects,
             sessions,
             pending_approvals,
-            self.reconcile_report.as_ref().clone(),
+            self.reconcile_report(),
         ))
     }
 

@@ -1,6 +1,7 @@
 //! Embedded CLI terminal view backed by `one_pty::session::PtySessionHandle`.
 //! Renders structured viewport lines from `alacritty_terminal`, forwards keyboard
-//! input bytes, supports Ctrl+C interrupt, resize sync, and in-viewport text search.
+//! input bytes and clipboard paste, supports Ctrl+C interrupt, resize sync, and
+//! in-viewport text search highlighting.
 
 use std::sync::Arc;
 
@@ -45,6 +46,26 @@ pub fn encode_key_event_to_pty(ev: &KeyDownEvent) -> Option<Vec<u8>> {
     }
 }
 
+/// Computes terminal `(cols, rows)` from an approximate pixel viewport box.
+pub fn estimate_terminal_grid(width_px: f32, height_px: f32) -> (u16, u16) {
+    let cell_w = 7.6_f32;
+    let cell_h = 18.0_f32;
+    let cols = ((width_px - 28.0).max(160.0) / cell_w).floor() as u16;
+    let rows = ((height_px - 28.0).max(80.0) / cell_h).floor() as u16;
+    (cols.clamp(40, 240), rows.clamp(10, 80))
+}
+
+/// Joins non-empty trailing viewport lines into plain text for clipboard copy.
+pub fn viewport_plain_text(snapshot: &ViewportSnapshot) -> String {
+    let last_non_empty = snapshot
+        .lines
+        .iter()
+        .rposition(|l| !l.trim().is_empty())
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    snapshot.lines[..last_non_empty].join("\n")
+}
+
 /// Renders the live CLI terminal surface from a `ViewportSnapshot`, highlighting
 /// any lines matching `find_query`.
 pub fn render_terminal_surface(
@@ -76,7 +97,7 @@ pub fn render_terminal_surface(
                 .child(if pty_alive {
                     "终端正在启动，等待 PTY 输出..."
                 } else {
-                    "终端进程已退出，可点击上方“冷恢复”重新接入。"
+                    "终端进程已退出，可点击上方“冷恢复会话”重新接入。"
                 }),
         );
         return container;
@@ -118,6 +139,15 @@ pub fn forward_key_to_pty(pty: &Arc<PtySessionHandle>, ev: &KeyDownEvent) -> boo
     false
 }
 
+/// Forwards pasted text to the live PTY handle (normalizing CRLF -> CR).
+pub fn forward_paste_to_pty(pty: &Arc<PtySessionHandle>, text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+    pty.write_bytes(normalized.as_bytes()).is_ok()
+}
+
 /// Renders the CLI mode informational header banner.
 pub fn render_cli_mode_banner(cols: usize, rows: usize, alive: bool) -> AnyElement {
     let status = if alive {
@@ -127,7 +157,7 @@ pub fn render_cli_mode_banner(cols: usize, rows: usize, alive: bool) -> AnyEleme
     };
 
     div()
-        .w_full()
+        .flex_1()
         .px(px(10.))
         .py(px(6.))
         .rounded(px(6.))
