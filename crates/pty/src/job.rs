@@ -4,9 +4,6 @@
 //! atomically kills `codex.exe`, shells, and MCP child processes before worktree cleanup.
 
 #[cfg(windows)]
-use crate::error::PtyError;
-
-#[cfg(windows)]
 mod platform {
     use std::mem::{size_of, zeroed};
     use std::ptr::null_mut;
@@ -61,7 +58,9 @@ mod platform {
                         let assigned = AssignProcessToJobObject(job, proc_handle);
                         CloseHandle(proc_handle);
                         if assigned == 0 {
-                            tracing::warn!(pid, "AssignProcessToJobObject failed; process may already be in a nested job or exited");
+                            eprintln!(
+                                "[one-pty] AssignProcessToJobObject failed for pid {pid}; process may already be in a nested job or exited"
+                            );
                         }
                     }
                 }
@@ -115,11 +114,15 @@ mod platform {
         pub fn terminate(&self) -> Result<(), PtyError> {
             if let Some(pid) = self.pid {
                 // Best-effort kill process group and direct child on POSIX
-                let _ = Command::new("kill")
-                    .args(["-9", &format!("-{pid}")])
+                let pid_str = pid.to_string();
+                let _ = Command::new("pkill")
+                    .args(["-9", "-P", &pid_str])
                     .status();
-                let _ = Command::new("kill")
-                    .args(["-9", &pid.to_string()])
+                let _ = Command::new("pkill")
+                    .args(["-9", "-g", &pid_str])
+                    .status();
+                let _ = Command::new("sh")
+                    .args(["-c", &format!("kill -9 -{pid} {pid} 2>/dev/null || true")])
                     .status();
             }
             Ok(())

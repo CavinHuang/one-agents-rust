@@ -1,8 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
+use one_agents::drivers::codex::rollout::{
+    RolloutRecord, RolloutTailer, find_latest_rollout_file,
+};
 use one_agents::events::{
     AgentApprovalDecision, AgentApprovalKind, ApprovalRequestPayload, NormalizedAgentEvent,
 };
@@ -12,6 +16,7 @@ use one_agents::traits::{
 };
 use one_pty::session::{PtySessionHandle, PtySpawnConfig};
 use one_worktree::WorktreeSpec;
+use one_worktree::diff::{ChangedFile, FileDiff};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::RwLock;
@@ -63,6 +68,13 @@ pub struct CreateSessionRequest {
     pub origin: SessionOrigin,
     pub client_request_id: Option<String>,
     pub device_id: Option<String>,
+    pub binary_override: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResumeSessionRequest {
+    pub session_id: String,
+    pub prompt: Option<String>,
     pub binary_override: Option<PathBuf>,
 }
 
@@ -135,6 +147,51 @@ impl SessionCoordinator {
 
     pub async fn get_pty_handle(&self, session_id: &str) -> Option<Arc<PtySessionHandle>> {
         self.pty_handles.read().await.get(session_id).cloned()
+    }
+
+    /// Returns all sessions ordered by overview priority (human-attention states first)
+    /// and then most recently updated first.
+    pub fn list_sessions_ordered(&self) -> Result<Vec<SessionRecord>, CoreError> {
+        let mut sessions = self.db.list_sessions()?;
+        sessions.sort_by(|a, b| {
+            a.state
+                .overview_priority()
+                .cmp(&b.state.overview_priority())
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        Ok(sessions)
+    }
+
+    /// Lists modified, added, deleted, and untracked files in a session's worktree
+    /// relative to its recorded `base_commit_sha`.
+    pub fn list_session_changes(&self, session_id: &str) -> Result<Vec<ChangedFile>, CoreError> {
+        let session = self
+            .db
+            .get_session(session_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("session {session_id}")))?;
+        Ok(one_worktree::diff::list_changes(
+            Path::new(&session.worktree_path),
+            &session.base_commit_sha,
+        )?)
+    }
+
+    /// Computes a unified diff (with truncation guard) for a single file in a session's worktree.
+    pub fn get_session_file_diff(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        max_bytes: usize,
+    ) -> Result<FileDiff, CoreError> {
+        let session = self
+            .db
+            .get_session(session_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("session {session_id}")))?;
+        Ok(one_worktree::diff::file_diff(
+            Path::new(&session.worktree_path),
+            &session.base_commit_sha,
+            rel_path,
+            max_bytes,
+        )?)
     }
 
     pub fn register_project(
@@ -214,24 +271,107 @@ impl SessionCoordinator {
             }),
         )?;
 
+        self.launch_runtime(
+            &initial_record,
+            None,
+            req.prompt,
+            req.binary_override,
+        )
+        .await?;
+
+        let final_record = self
+            .db
+            .get_session(&session_id)?
+            .ok_or_else(|| CoreError::NotFound(session_id.clone()))?;
+
+        if let Some(key) = req.client_request_id {
+            self.db.put_idempotency(&IdempotencyRecord {
+                client_request_id: key,
+                device_id: req.device_id.unwrap_or_else(|| "desktop".to_string()),
+                action_type: "create_session".to_string(),
+                resource_id: final_record.id.clone(),
+                response_json: serde_json::to_string(&final_record)?,
+                created_at: Utc::now().to_rfc3339(),
+            })?;
+        }
+
+        Ok(final_record)
+    }
+
+    /// Cold-resumes an `Orphaned`, `Completed`, `Failed`, or `Cancelled` session in its
+    /// existing worktree by spawning a fresh agent process with pinned `sandbox_mode` and
+    /// `approval_policy` (mitigating Codex `thread/resume` in-process policy override bugs).
+    pub async fn resume_session(
+        &self,
+        req: ResumeSessionRequest,
+    ) -> Result<SessionRecord, CoreError> {
+        let session = self
+            .db
+            .get_session(&req.session_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("session {}", req.session_id)))?;
+
+        session.state.validate_transition(SessionState::Running)?;
+
+        if !Path::new(&session.worktree_path).is_dir() {
+            return Err(CoreError::Runtime(format!(
+                "worktree directory no longer exists: {}",
+                session.worktree_path
+            )));
+        }
+
+        // Ensure any stale runtime handle is shut down before spawning a fresh process.
+        if let Some(old_chat) = self.chat_handles.write().await.remove(&session.id) {
+            let _ = old_chat.shutdown().await;
+        }
+        if let Some(old_pty) = self.pty_handles.write().await.remove(&session.id) {
+            let _ = old_pty.terminate_tree().await;
+        }
+
+        let resume_tid = session.agent_thread_id.clone();
+        self.launch_runtime(&session, resume_tid, req.prompt, req.binary_override)
+            .await?;
+
+        let resumed = self
+            .db
+            .get_session(&session.id)?
+            .ok_or_else(|| CoreError::NotFound(session.id.clone()))?;
+
+        self.emit_event(
+            &session.id,
+            None,
+            "session_resumed",
+            &json!({
+                "mode": resumed.session_mode.as_str(),
+                "agent_thread_id": resumed.agent_thread_id,
+            }),
+        )?;
+
+        Ok(resumed)
+    }
+
+    async fn launch_runtime(
+        &self,
+        session: &SessionRecord,
+        resume_thread_id: Option<String>,
+        prompt: Option<String>,
+        binary_override: Option<PathBuf>,
+    ) -> Result<(), CoreError> {
         let driver = self
             .registry
-            .get(map_agent_kind(req.agent_kind))
+            .get(map_agent_kind(session.agent_kind))
             .map_err(|e| CoreError::Runtime(e.to_string()))?;
 
-        let binary_override = req
-            .binary_override
-            .clone()
-            .or_else(|| self.config.codex_binary_override.clone());
+        let binary_override = binary_override.or_else(|| self.config.codex_binary_override.clone());
+        let cwd = PathBuf::from(&session.worktree_path);
 
-        match req.session_mode {
+        match session.session_mode {
             SessionMode::Chat => {
                 let spawn_res = driver
                     .spawn_chat(SpawnChatRequest {
-                        cwd: wt.path.clone(),
-                        sandbox_mode: req.sandbox_mode.clone(),
-                        approval_policy: req.approval_policy.clone(),
-                        resume_thread_id: None,
+                        cwd,
+                        sandbox_mode: session.sandbox_mode.clone(),
+                        approval_policy: session.approval_policy.clone(),
+                        resume_thread_id,
                         binary_override,
                     })
                     .await;
@@ -241,7 +381,7 @@ impl SessionCoordinator {
                     Err(err) => {
                         let msg = err.to_string();
                         let _ = self.db.update_session_state(
-                            &session_id,
+                            &session.id,
                             SessionState::Failed,
                             Some(&msg),
                         );
@@ -250,34 +390,34 @@ impl SessionCoordinator {
                 };
 
                 self.db.set_session_thread_info(
-                    &session_id,
+                    &session.id,
                     Some(handle.thread_id()),
-                    None,
+                    session.rollout_path.as_deref(),
                 )?;
 
                 let rx = handle.subscribe_events();
                 self.chat_handles
                     .write()
                     .await
-                    .insert(session_id.clone(), Arc::clone(&handle));
+                    .insert(session.id.clone(), Arc::clone(&handle));
 
                 spawn_chat_event_pump(
-                    session_id.clone(),
+                    session.id.clone(),
                     Arc::clone(&self.db),
                     self.event_bus.clone(),
                     rx,
                 );
 
                 self.db
-                    .update_session_state(&session_id, SessionState::Running, None)?;
+                    .update_session_state(&session.id, SessionState::Running, None)?;
                 self.emit_event(
-                    &session_id,
+                    &session.id,
                     None,
                     "session_state_changed",
                     &json!({ "state": SessionState::Running.as_str() }),
                 )?;
 
-                if let Some(prompt) = req.prompt.filter(|p| !p.trim().is_empty()) {
+                if let Some(prompt) = prompt.filter(|p| !p.trim().is_empty()) {
                     handle
                         .start_turn(prompt)
                         .await
@@ -285,15 +425,15 @@ impl SessionCoordinator {
                 }
             }
             SessionMode::Cli => {
-                let managed_home = self.config.managed_home_root.join(&session_id);
+                let managed_home = self.config.managed_home_root.join(&session.id);
                 let launch = driver
                     .prepare_cli_launch(PrepareCliRequest {
-                        cwd: wt.path.clone(),
-                        sandbox_mode: req.sandbox_mode.clone(),
-                        approval_policy: req.approval_policy.clone(),
-                        initial_prompt: req.prompt.clone(),
-                        resume_thread_id: None,
-                        managed_home_dir: managed_home,
+                        cwd,
+                        sandbox_mode: session.sandbox_mode.clone(),
+                        approval_policy: session.approval_policy.clone(),
+                        initial_prompt: prompt,
+                        resume_thread_id,
+                        managed_home_dir: managed_home.clone(),
                         hook_callback_url: self.config.hook_callback_url.clone(),
                         binary_override,
                     })
@@ -315,7 +455,7 @@ impl SessionCoordinator {
                     Err(err) => {
                         let msg = err.to_string();
                         let _ = self.db.update_session_state(
-                            &session_id,
+                            &session.id,
                             SessionState::Failed,
                             Some(&msg),
                         );
@@ -326,36 +466,74 @@ impl SessionCoordinator {
                 self.pty_handles
                     .write()
                     .await
-                    .insert(session_id.clone(), pty);
+                    .insert(session.id.clone(), Arc::clone(&pty));
 
                 self.db
-                    .update_session_state(&session_id, SessionState::Running, None)?;
+                    .update_session_state(&session.id, SessionState::Running, None)?;
                 self.emit_event(
-                    &session_id,
+                    &session.id,
                     None,
                     "session_state_changed",
                     &json!({ "state": SessionState::Running.as_str() }),
                 )?;
+
+                spawn_cli_rollout_watcher(
+                    session.id.clone(),
+                    managed_home,
+                    Arc::clone(&self.db),
+                    self.event_bus.clone(),
+                    pty,
+                );
             }
         }
 
-        let final_record = self
-            .db
-            .get_session(&session_id)?
-            .ok_or_else(|| CoreError::NotFound(session_id.clone()))?;
+        Ok(())
+    }
 
-        if let Some(key) = req.client_request_id {
-            self.db.put_idempotency(&IdempotencyRecord {
-                client_request_id: key,
-                device_id: req.device_id.unwrap_or_else(|| "desktop".to_string()),
-                action_type: "create_session".to_string(),
-                resource_id: final_record.id.clone(),
-                response_json: serde_json::to_string(&final_record)?,
-                created_at: Utc::now().to_rfc3339(),
-            })?;
+    /// Applies a lifecycle status callback emitted by a CLI session's managed `hooks.json`.
+    pub fn handle_cli_hook_event(
+        &self,
+        session_id: &str,
+        event_type: &str,
+        payload: serde_json::Value,
+    ) -> Result<SessionRecord, CoreError> {
+        let session = self
+            .db
+            .get_session(session_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("session {session_id}")))?;
+
+        if session.session_mode != SessionMode::Cli {
+            return Err(CoreError::UnsupportedMode(
+                "CLI hook events only apply to cli mode sessions".to_string(),
+            ));
         }
 
-        Ok(final_record)
+        let target_state = match event_type {
+            "turn_started" | "running" => Some(SessionState::Running),
+            "waiting_approval" => Some(SessionState::WaitingApproval),
+            "waiting_reply" | "idle" => Some(SessionState::WaitingReply),
+            "turn_completed" | "completed" => Some(SessionState::Completed),
+            _ => None,
+        };
+
+        let updated = if let Some(next) = target_state {
+            if session.state.can_transition_to(next) {
+                self.db.update_session_state(session_id, next, None)?
+            } else {
+                session
+            }
+        } else {
+            session
+        };
+
+        self.emit_event(
+            session_id,
+            None,
+            &format!("cli_hook_{event_type}"),
+            &payload,
+        )?;
+
+        Ok(updated)
     }
 
     pub async fn send_reply(
@@ -604,6 +782,17 @@ impl SessionCoordinator {
 
     pub fn reconcile_on_startup(&self) -> Result<StartupReconcileReport, CoreError> {
         let orphaned_session_ids = self.db.reconcile_startup_orphans()?;
+        for sid in &orphaned_session_ids {
+            let _ = self.emit_event(
+                sid,
+                None,
+                "session_orphaned",
+                &json!({
+                    "reason": "application restarted while session was active; original process terminated"
+                }),
+            );
+        }
+
         let known: HashSet<PathBuf> = self
             .db
             .list_sessions()?
@@ -634,6 +823,83 @@ impl SessionCoordinator {
         self.event_bus.publish(record);
         Ok(())
     }
+}
+
+fn spawn_cli_rollout_watcher(
+    session_id: String,
+    managed_home: PathBuf,
+    db: Arc<StateDb>,
+    event_bus: EventBus,
+    pty: Arc<PtySessionHandle>,
+) {
+    tokio::spawn(async move {
+        let mut tailer: Option<RolloutTailer> = None;
+
+        loop {
+            if tailer.is_none() {
+                if let Some(path) = find_latest_rollout_file(&managed_home) {
+                    tailer = Some(RolloutTailer::new(path));
+                }
+            }
+
+            if let Some(ref mut t) = tailer {
+                if let Ok(records) = t.poll_new() {
+                    let rollout_path_str = t.path().to_string_lossy().to_string();
+                    for rec in records {
+                        match rec {
+                            RolloutRecord::SessionMeta { thread_id, .. } => {
+                                let _ = db.set_session_thread_info(
+                                    &session_id,
+                                    Some(&thread_id),
+                                    Some(&rollout_path_str),
+                                );
+                                if let Ok(ev) = db.append_event(
+                                    &session_id,
+                                    None,
+                                    "cli_session_meta",
+                                    &json!({
+                                        "thread_id": thread_id,
+                                        "rollout_path": rollout_path_str,
+                                    })
+                                    .to_string(),
+                                ) {
+                                    event_bus.publish(ev);
+                                }
+                            }
+                            RolloutRecord::TurnEvent {
+                                event_type,
+                                payload,
+                            } => {
+                                if let Ok(ev) = db.append_event(
+                                    &session_id,
+                                    None,
+                                    &format!("cli_rollout_{event_type}"),
+                                    &payload.to_string(),
+                                ) {
+                                    event_bus.publish(ev);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !pty.is_alive() {
+                if let Ok(Some(curr)) = db.get_session(&session_id) {
+                    if curr.state == SessionState::Running {
+                        let _ = db.update_session_state(
+                            &session_id,
+                            SessionState::Completed,
+                            None,
+                        );
+                    }
+                }
+                break;
+            }
+
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
 }
 
 fn spawn_chat_event_pump(

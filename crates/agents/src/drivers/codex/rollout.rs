@@ -63,7 +63,6 @@ impl RolloutTailer {
             if bytes == 0 {
                 break;
             }
-            // Only advance offset if we received a full newline-terminated line
             if !line.ends_with('\n') {
                 break;
             }
@@ -103,5 +102,41 @@ impl RolloutTailer {
         }
 
         Ok(records)
+    }
+}
+
+/// Scans `codex_home/sessions` recursively and returns the most recently modified
+/// rollout `.jsonl` file, if one exists.
+pub fn find_latest_rollout_file(codex_home: &Path) -> Option<PathBuf> {
+    let sessions_dir = codex_home.join("sessions");
+    if !sessions_dir.is_dir() {
+        return None;
+    }
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    collect_jsonl_recursive(&sessions_dir, &mut best);
+    best.map(|(_, path)| path)
+}
+
+fn collect_jsonl_recursive(dir: &Path, best: &mut Option<(std::time::SystemTime, PathBuf)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_jsonl_recursive(&path, best);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let is_newer = match best {
+                Some((prev, _)) => modified >= *prev,
+                None => true,
+            };
+            if is_newer {
+                *best = Some((modified, path));
+            }
+        }
     }
 }

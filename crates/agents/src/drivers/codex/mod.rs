@@ -8,7 +8,7 @@ use std::process::Command;
 use async_trait::async_trait;
 
 use crate::drivers::codex::app_server::CodexAppServerHandle;
-use crate::drivers::codex::hooks::materialize_managed_codex_home;
+use crate::drivers::codex::hooks::{materialize_managed_codex_home, resolve_base_codex_home};
 use crate::error::AgentError;
 use crate::traits::{
     AgentCapabilities, AgentDriver, AgentDriverKind, AgentProbeResult, ChatSessionHandle,
@@ -64,9 +64,7 @@ impl AgentDriver for CodexDriver {
         };
 
         let authenticated = std::env::var("OPENAI_API_KEY").is_ok()
-            || std::env::var("CODEX_HOME")
-                .map(PathBuf::from)
-                .ok()
+            || resolve_base_codex_home()
                 .map(|p| p.join("auth.json").exists())
                 .unwrap_or(false);
 

@@ -5198,6 +5198,7 @@ name = "one-agents"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "dirs 6.0.0",
  "serde",
  "serde_json",
  "tempfile",
