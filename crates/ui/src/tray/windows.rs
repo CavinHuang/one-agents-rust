@@ -1,20 +1,25 @@
+use std::sync::Mutex;
+
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use super::TrayCommand;
+use super::{
+    HIDE_TO_TRAY_NOTICE, TrayCommand, format_tray_status_label, format_tray_tooltip,
+};
 
 pub struct TrayController {
     tray: TrayIcon,
     status_item: MenuItem,
     show_id: MenuId,
     quit_id: MenuId,
+    last_counts: Mutex<(usize, usize)>,
 }
 
 impl TrayController {
     pub fn install() -> Result<Self, String> {
         let menu = Menu::new();
         let show_item = MenuItem::new("打开 OneRust 主窗口", true, None);
-        let status_item = MenuItem::new("状态：运行中 0 / 待审批 0", false, None);
+        let status_item = MenuItem::new(format_tray_status_label(0, 0), false, None);
         let quit_item = MenuItem::new("退出 OneRust", true, None);
 
         let show_id = show_item.id().clone();
@@ -32,7 +37,7 @@ impl TrayController {
 
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("OneRust — 运行中: 0 · 待审批: 0")
+            .with_tooltip(format_tray_tooltip(0, 0))
             .with_icon(icon)
             .build()
             .map_err(|e| e.to_string())?;
@@ -42,14 +47,30 @@ impl TrayController {
             status_item,
             show_id,
             quit_id,
+            last_counts: Mutex::new((0, 0)),
         })
     }
 
     pub fn update_counts(&self, running: usize, waiting: usize) {
-        let tooltip = format!("OneRust — 运行中: {running} · 待审批: {waiting}");
-        let _ = self.tray.set_tooltip(Some(tooltip));
+        if let Ok(mut guard) = self.last_counts.lock() {
+            if *guard == (running, waiting) {
+                return;
+            }
+            *guard = (running, waiting);
+        }
+        let _ = self
+            .tray
+            .set_tooltip(Some(format_tray_tooltip(running, waiting)));
         self.status_item
-            .set_text(format!("状态：运行中 {running} / 待审批 {waiting}"));
+            .set_text(format_tray_status_label(running, waiting));
+    }
+
+    pub fn show_hide_notice(&self) {
+        let _ = self.tray.set_tooltip(Some(HIDE_TO_TRAY_NOTICE));
+        if let Ok(mut guard) = self.last_counts.lock() {
+            // Force next count sync to restore normal live counts tooltip.
+            *guard = (usize::MAX, usize::MAX);
+        }
     }
 
     pub fn poll_command(&self) -> Option<TrayCommand> {

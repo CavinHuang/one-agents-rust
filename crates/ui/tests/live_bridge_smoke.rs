@@ -278,3 +278,98 @@ fn terminal_view_grid_estimation_and_plain_text_copy() {
         "$ cargo check\nFinished dev profile"
     );
 }
+
+#[test]
+fn graceful_shutdown_closes_all_live_chat_and_cli_handles() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    init_git_repo(&repo_dir);
+
+    let fake_codex = write_fake_codex(tmp.path());
+    let paths = AppPaths::from_root(tmp.path().join("onerust-data"));
+    let bridge = RuntimeBridge::initialize(paths, Some(fake_codex.clone())).unwrap();
+    let proj = bridge.register_project("Shutdown Demo", repo_dir).unwrap();
+
+    // Launch both a Chat session and a CLI session concurrently on the same project.
+    let chat_sess = bridge
+        .block_on(bridge.create_session(CreateSessionRequest {
+            project_id: proj.id.clone(),
+            agent_kind: AgentKind::Codex,
+            session_mode: SessionMode::Chat,
+            origin: SessionOrigin::Desktop,
+            title: "Shutdown Chat".into(),
+            prompt: Some("Start and wait for approval".into()),
+            sandbox_mode: "workspace-write".into(),
+            approval_policy: "on-request".into(),
+            client_request_id: None,
+            device_id: None,
+            binary_override: Some(fake_codex.clone()),
+        }))
+        .unwrap();
+
+    let cli_sess = bridge
+        .block_on(bridge.create_session(CreateSessionRequest {
+            project_id: proj.id.clone(),
+            agent_kind: AgentKind::Codex,
+            session_mode: SessionMode::Cli,
+            origin: SessionOrigin::Desktop,
+            title: "Shutdown CLI".into(),
+            prompt: None,
+            sandbox_mode: "workspace-write".into(),
+            approval_policy: "on-request".into(),
+            client_request_id: None,
+            device_id: None,
+            binary_override: Some(fake_codex),
+        }))
+        .unwrap();
+
+    assert_eq!(bridge.active_handle_counts(), (1, 1));
+    let (running, waiting) = bridge.active_session_counts();
+    assert!(running + waiting >= 1, "expected active sessions before shutdown");
+
+    // Graceful shutdown must drain and terminate both live Chat and CLI handles.
+    let report = bridge.shutdown_all_active();
+    assert_eq!(report.closed_chat_handles, 1);
+    assert_eq!(report.terminated_pty_handles, 1);
+    assert_eq!(bridge.active_handle_counts(), (0, 0));
+
+    // Verify shutdown is idempotent.
+    let second = bridge.shutdown_all_active();
+    assert_eq!(second.interrupted_sessions, 0);
+    assert_eq!(second.closed_chat_handles, 0);
+    assert_eq!(second.terminated_pty_handles, 0);
+
+    // Clean up worktrees cleanly now that all child processes are stopped.
+    let _ = bridge.block_on(bridge.cleanup_session_worktree(chat_sess.id));
+    let _ = bridge.block_on(bridge.cleanup_session_worktree(cli_sess.id));
+}
+
+#[test]
+fn tray_status_formatting_and_preview_flag_parsing() {
+    assert_eq!(
+        onerust_ui::tray::format_tray_tooltip(2, 1),
+        "OneRust — 运行中: 2 · 待审批: 1"
+    );
+    assert_eq!(
+        onerust_ui::tray::format_tray_status_label(2, 1),
+        "状态：运行中 2 / 待审批 1"
+    );
+    assert_eq!(
+        onerust_ui::run::PreviewScenario::from_flag("--preview=workspace"),
+        Some(onerust_ui::run::PreviewScenario::Workspace)
+    );
+    assert_eq!(
+        onerust_ui::run::PreviewScenario::from_flag("--preview=empty"),
+        Some(onerust_ui::run::PreviewScenario::Empty)
+    );
+    assert_eq!(
+        onerust_ui::run::PreviewScenario::from_flag("--preview=sync-failure"),
+        Some(onerust_ui::run::PreviewScenario::UsageRefreshFailure)
+    );
+    assert_eq!(
+        onerust_ui::run::PreviewScenario::from_flag("--preview=sidebar-error"),
+        Some(onerust_ui::run::PreviewScenario::SidebarError)
+    );
+    assert_eq!(onerust_ui::run::PreviewScenario::from_flag("--live"), None);
+}

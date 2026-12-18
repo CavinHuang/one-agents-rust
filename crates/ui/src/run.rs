@@ -1,6 +1,6 @@
 //! Application bootstrap: assets, theme, Live runtime + Windows system tray,
 //! and offline Preview scenarios for UI tests.
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::component::TitleBar;
@@ -38,7 +38,7 @@ pub enum PreviewScenario {
 }
 
 impl PreviewScenario {
-    fn from_flag(flag: &str) -> Option<Self> {
+    pub fn from_flag(flag: &str) -> Option<Self> {
         match flag {
             "--preview=workspace" => Some(Self::Workspace),
             "--preview=empty" => Some(Self::Empty),
@@ -94,24 +94,68 @@ pub fn run_live() {
             shell::init(cx);
             cx.set_global((*bridge).clone());
 
-            let tray = TrayController::install().ok();
+            let tray: Arc<Mutex<Option<TrayController>>> =
+                Arc::new(Mutex::new(TrayController::install().ok()));
 
-            // On Windows, closing the main window hides/keeps the app resident in
-            // the system tray instead of terminating active agent sessions.
-            #[cfg(not(windows))]
+            let main_handle: Arc<Mutex<Option<(AnyWindowHandle, Entity<LiveWorkspace>)>>> =
+                Arc::new(Mutex::new(None));
+
+            // Keep `main_handle` accurate on every platform; on Windows, closing the
+            // main window hides to the system tray instead of exiting the process.
             {
                 let b_close = Arc::clone(&bridge);
-                cx.on_window_closed(move |cx, _| {
+                let h_close = Arc::clone(&main_handle);
+                let t_close = Arc::clone(&tray);
+                cx.on_window_closed(move |cx, closed| {
+                    if let Ok(mut guard) = h_close.lock() {
+                        if guard.as_ref().map(|(w, _)| w.window_id()) == Some(closed)
+                            || cx.windows().is_empty()
+                        {
+                            *guard = None;
+                        }
+                    }
+
                     if cx.windows().is_empty() {
-                        b_close.shutdown_all_active();
-                        cx.quit();
+                        #[cfg(not(windows))]
+                        {
+                            let _ = t_close;
+                            b_close.shutdown_all_active();
+                            cx.quit();
+                        }
+                        #[cfg(windows)]
+                        {
+                            let mut prefs = b_close.load_prefs();
+                            if !prefs.hide_to_tray_notice_shown {
+                                if let Ok(guard) = t_close.lock() {
+                                    if let Some(ref ctrl) = *guard {
+                                        ctrl.show_hide_notice();
+                                    }
+                                }
+                                prefs.hide_to_tray_notice_shown = true;
+                                let _ = b_close.save_prefs(&prefs);
+                            }
+                        }
                     }
                 })
                 .detach();
             }
 
-            let main_handle: Arc<std::sync::Mutex<Option<(AnyWindowHandle, Entity<LiveWorkspace>)>>> =
-                Arc::new(std::sync::Mutex::new(None));
+            // Guarantee tray icon teardown and idempotent child process cleanup on app quit.
+            {
+                let b_quit = Arc::clone(&bridge);
+                let t_quit = Arc::clone(&tray);
+                cx.on_app_quit(move |_| {
+                    let b = Arc::clone(&b_quit);
+                    let t = Arc::clone(&t_quit);
+                    async move {
+                        if let Ok(mut guard) = t.lock() {
+                            *guard = None;
+                        }
+                        b.shutdown_all_active();
+                    }
+                })
+                .detach();
+            }
 
             let b_open = Arc::clone(&bridge);
             let h_open = Arc::clone(&main_handle);
@@ -126,18 +170,29 @@ pub fn run_live() {
             .detach();
 
             // Poll tray events and refresh tray tooltip counts periodically.
-            if let Some(tray) = tray {
+            let has_tray = tray.lock().map(|g| g.is_some()).unwrap_or(false);
+            if has_tray {
                 let b_tray = Arc::clone(&bridge);
                 let h_tray = Arc::clone(&main_handle);
+                let t_tray = Arc::clone(&tray);
                 cx.spawn(async move |cx| {
                     loop {
                         cx.background_executor()
                             .timer(Duration::from_millis(250))
                             .await;
                         let (running, waiting) = b_tray.active_session_counts();
-                        tray.update_counts(running, waiting);
+                        let cmd = {
+                            let Ok(guard) = t_tray.lock() else {
+                                break;
+                            };
+                            let Some(ref ctrl) = *guard else {
+                                break;
+                            };
+                            ctrl.update_counts(running, waiting);
+                            ctrl.poll_command()
+                        };
 
-                        if let Some(cmd) = tray.poll_command() {
+                        if let Some(cmd) = cmd {
                             match cmd {
                                 TrayCommand::ShowMainWindow => {
                                     let b_reopen = Arc::clone(&b_tray);
@@ -162,23 +217,33 @@ pub fn run_live() {
                                 TrayCommand::RequestQuit => {
                                     let (r, w) = b_tray.active_session_counts();
                                     if r + w == 0 {
-                                        b_tray.shutdown_all_active();
+                                        if let Ok(mut guard) = t_tray.lock() {
+                                            *guard = None;
+                                        }
+                                        let _ = b_tray.shutdown_all_async().await;
                                         let _ = cx.update(|cx| cx.quit());
                                         break;
                                     } else {
                                         let b_reopen = Arc::clone(&b_tray);
                                         let h_reopen = Arc::clone(&h_tray);
                                         let _ = cx.update(|cx| {
-                                            if let Ok(guard) = h_reopen.lock() {
-                                                if let Some((win, entity)) = guard.as_ref() {
-                                                    let _ = cx.update_window(*win, |_, _, cx| {
-                                                        entity.update(cx, |ws, cx| {
-                                                            ws.open_quit_confirmation(cx);
-                                                        });
+                                            let live_pair = h_reopen.lock().ok().and_then(|g| {
+                                                g.as_ref().and_then(|(win, entity)| {
+                                                    if cx.windows().contains(win) {
+                                                        Some((*win, entity.clone()))
+                                                    } else {
+                                                        None
+                                                    }
+                                                })
+                                            });
+                                            if let Some((win, entity)) = live_pair {
+                                                let _ = cx.update_window(win, |_, _, cx| {
+                                                    entity.update(cx, |ws, cx| {
+                                                        ws.open_quit_confirmation(cx);
                                                     });
-                                                    cx.activate(true);
-                                                    return;
-                                                }
+                                                });
+                                                cx.activate(true);
+                                                return;
                                             }
                                             let task = open_live_window(cx, b_reopen);
                                             cx.spawn(async move |cx| {
@@ -188,6 +253,7 @@ pub fn run_live() {
                                                             ws.open_quit_confirmation(cx);
                                                         });
                                                     });
+                                                    let _ = cx.update(|cx| cx.activate(true));
                                                     if let Ok(mut guard) = h_reopen.lock() {
                                                         *guard = Some((win, entity));
                                                     }

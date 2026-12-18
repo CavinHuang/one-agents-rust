@@ -10,7 +10,8 @@ use one_agents::registry::AgentRegistry;
 use one_agents::traits::{AgentDriverKind, AgentProbeResult};
 use one_core::coordinator::{
     CoordinatorConfig, CreateSessionRequest, DecideApprovalRequest, ResumeSessionRequest,
-    SendReplyRequest, SendReplyResponse, SessionCoordinator, StartupReconcileReport,
+    SendReplyRequest, SendReplyResponse, SessionCoordinator, ShutdownReport,
+    StartupReconcileReport,
 };
 use one_core::db::StateDb;
 use one_core::error::CoreError;
@@ -365,24 +366,25 @@ impl RuntimeBridge {
         (running, waiting)
     }
 
-    /// Gracefully interrupts all active sessions before explicit application exit.
-    pub fn shutdown_all_active(&self) {
+    /// Returns live in-memory `(chat_handles, pty_handles)` counts.
+    pub fn active_handle_counts(&self) -> (usize, usize) {
         let coord = Arc::clone(&self.coordinator);
-        self.rt.block_on(async move {
-            let sessions = coord.db().list_sessions().unwrap_or_default();
-            for s in sessions {
-                if matches!(
-                    s.state,
-                    SessionState::Starting
-                        | SessionState::Running
-                        | SessionState::WaitingApproval
-                ) {
-                    let _ = coord.interrupt_session(&s.id).await;
-                    if let Some(pty) = coord.get_pty_handle(&s.id).await {
-                        let _ = pty.terminate_tree().await;
-                    }
-                }
-            }
-        });
+        self.rt.block_on(async move { coord.active_handle_counts().await })
+    }
+
+    /// Gracefully interrupts all active sessions and shuts down every live Chat/PTY
+    /// child process synchronously on the background Tokio runtime.
+    pub fn shutdown_all_active(&self) -> ShutdownReport {
+        let coord = Arc::clone(&self.coordinator);
+        self.rt.block_on(async move { coord.shutdown_all().await })
+    }
+
+    /// Non-blocking variant of `shutdown_all_active` for UI exit confirmation tasks.
+    pub async fn shutdown_all_async(&self) -> ShutdownReport {
+        let coord = Arc::clone(&self.coordinator);
+        self.rt
+            .spawn(async move { coord.shutdown_all().await })
+            .await
+            .unwrap_or_default()
     }
 }

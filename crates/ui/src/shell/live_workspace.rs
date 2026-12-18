@@ -81,6 +81,7 @@ pub struct LiveWorkspace {
 
     // Agent probe cache
     codex_probe: Option<AgentProbeResult>,
+    is_quitting: bool,
 
     focus: FocusHandle,
 }
@@ -143,6 +144,7 @@ impl LiveWorkspace {
             cli_find_query: String::new(),
             focused_input: None,
             codex_probe: None,
+            is_quitting: false,
             focus: cx.focus_handle(),
         };
 
@@ -1360,6 +1362,16 @@ impl LiveWorkspace {
                             cx.notify();
                         },
                     )))
+                    .child(action_btn("btn-cli-clear", "清空视图", false).on_click(cx.listener(
+                        |ws, _, _, cx| {
+                            ws.cli_find_query.clear();
+                            if let Some(ref pty) = ws.active_pty {
+                                let _ = pty.write_bytes(b"\x0c");
+                            }
+                            ws.status_notice = Some("已发送清屏指令并清空查找关键字。".to_string());
+                            cx.notify();
+                        },
+                    )))
                     .child(
                         div()
                             .id("cli-find-input")
@@ -1948,6 +1960,35 @@ impl LiveWorkspace {
                     )
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(0x8b949e))
+                                    .child("关闭窗口隐藏托盘提示："),
+                            )
+                            .child(
+                                action_btn(
+                                    "toggle-tray-notice",
+                                    if self.prefs.hide_to_tray_notice_shown {
+                                        "已关闭（点击重置提示）"
+                                    } else {
+                                        "已开启（首次隐藏时提示）"
+                                    },
+                                    !self.prefs.hide_to_tray_notice_shown,
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.prefs.hide_to_tray_notice_shown =
+                                        !ws.prefs.hide_to_tray_notice_shown;
+                                    ws.persist_prefs();
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
                             .text_size(px(11.5))
                             .text_color(rgb(0x8b949e))
                             .child("Claude Code / OpenCode 驱动：即将支持（复用统一 one-agents 驱动注册表）。"),
@@ -2026,8 +2067,53 @@ impl LiveWorkspace {
             }
             ActiveModal::ConfirmQuit => {
                 let (running, waiting) = self.bridge.active_session_counts();
+                let active_titles: Vec<String> = self
+                    .snapshot
+                    .sessions
+                    .iter()
+                    .filter(|s| {
+                        matches!(
+                            s.state,
+                            SessionState::Starting
+                                | SessionState::Running
+                                | SessionState::WaitingApproval
+                                | SessionState::WaitingReply
+                        )
+                    })
+                    .map(|s| format!("• [{}] {} ({})", s.session_mode.as_str(), s.title, s.state.as_str()))
+                    .collect();
+                let shown_count = active_titles.len().min(5);
+                let extra_count = active_titles.len().saturating_sub(shown_count);
+                let is_quitting = self.is_quitting;
+
+                let mut active_list = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .p(px(8.))
+                    .rounded(px(6.))
+                    .bg(rgb(0x0d1117))
+                    .border_1()
+                    .border_color(rgba(0xffffff14));
+                for line in active_titles.iter().take(shown_count) {
+                    active_list = active_list.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(0xc9d1d9))
+                            .child(line.clone()),
+                    );
+                }
+                if extra_count > 0 {
+                    active_list = active_list.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(0x8b949e))
+                            .child(format!("… 以及另外 {extra_count} 个活跃会话")),
+                    );
+                }
+
                 div()
-                    .w(px(440.))
+                    .w(px(460.))
                     .p(px(18.))
                     .rounded(px(10.))
                     .bg(rgb(0x161b22))
@@ -2048,9 +2134,10 @@ impl LiveWorkspace {
                             .text_size(px(12.5))
                             .text_color(rgb(0xe6edf3))
                             .child(format!(
-                                "当前仍有 {running} 个运行中、{waiting} 个待审批会话。确认退出将优雅中断并终止所有关联子进程。"
+                                "当前仍有 {running} 个运行中、{waiting} 个待处理会话。确认退出将优雅中断并关闭全部关联子进程。"
                             )),
                     )
+                    .when(!active_titles.is_empty(), |el| el.child(active_list))
                     .child(
                         div()
                             .flex()
@@ -2058,16 +2145,36 @@ impl LiveWorkspace {
                             .gap(px(8.))
                             .child(action_btn("cancel-quit", "保持托盘运行", false).on_click(
                                 cx.listener(|ws, _, _, cx| {
-                                    ws.active_modal = ActiveModal::None;
-                                    cx.notify();
+                                    if !ws.is_quitting {
+                                        ws.active_modal = ActiveModal::None;
+                                        cx.notify();
+                                    }
                                 }),
                             ))
-                            .child(action_btn("confirm-quit", "确认中断并退出", true).on_click(
-                                cx.listener(|ws, _, _, cx| {
-                                    ws.bridge.shutdown_all_active();
-                                    cx.quit();
-                                }),
-                            )),
+                            .child(
+                                action_btn(
+                                    "confirm-quit",
+                                    if is_quitting {
+                                        "正在回收子进程…"
+                                    } else {
+                                        "确认中断并退出"
+                                    },
+                                    true,
+                                )
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    if ws.is_quitting {
+                                        return;
+                                    }
+                                    ws.is_quitting = true;
+                                    cx.notify();
+                                    let bridge = Arc::clone(&ws.bridge);
+                                    cx.spawn(async move |_, cx| {
+                                        let _ = bridge.shutdown_all_async().await;
+                                        let _ = cx.update(|cx| cx.quit());
+                                    })
+                                    .detach();
+                                })),
+                            ),
                     )
             }
             ActiveModal::None => unreachable!(),

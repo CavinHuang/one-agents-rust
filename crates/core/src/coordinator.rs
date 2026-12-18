@@ -108,6 +108,13 @@ pub struct StartupReconcileReport {
     pub orphan_worktrees: Vec<PathBuf>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShutdownReport {
+    pub interrupted_sessions: usize,
+    pub closed_chat_handles: usize,
+    pub terminated_pty_handles: usize,
+}
+
 pub struct SessionCoordinator {
     db: Arc<StateDb>,
     registry: Arc<AgentRegistry>,
@@ -156,6 +163,64 @@ impl SessionCoordinator {
 
     pub async fn get_pty_handle(&self, session_id: &str) -> Option<Arc<PtySessionHandle>> {
         self.pty_handles.read().await.get(session_id).cloned()
+    }
+
+    /// Returns the number of live in-memory `(chat_handles, pty_handles)` currently tracked.
+    pub async fn active_handle_counts(&self) -> (usize, usize) {
+        let chat = self.chat_handles.read().await.len();
+        let pty = self.pty_handles.read().await.len();
+        (chat, pty)
+    }
+
+    /// Gracefully interrupts all active sessions and concurrently shuts down every live
+    /// `ChatSessionHandle` and `PtySessionHandle` so no child processes outlive the app.
+    pub async fn shutdown_all(&self) -> ShutdownReport {
+        let mut report = ShutdownReport::default();
+
+        // 1. Interrupt active sessions so in-flight turns receive a clean cancellation.
+        let sessions = self.db.list_sessions().unwrap_or_default();
+        for s in sessions {
+            if matches!(
+                s.state,
+                SessionState::Starting
+                    | SessionState::Running
+                    | SessionState::WaitingApproval
+            ) {
+                if self.interrupt_session(&s.id).await.is_ok() {
+                    report.interrupted_sessions += 1;
+                }
+            }
+        }
+
+        // 2. Drain and concurrently shut down all live Chat app-server processes.
+        let chat_handles = {
+            let mut guard = self.chat_handles.write().await;
+            std::mem::take(&mut *guard)
+        };
+        report.closed_chat_handles = chat_handles.len();
+        let mut chat_set = tokio::task::JoinSet::new();
+        for (_sid, handle) in chat_handles {
+            chat_set.spawn(async move {
+                let _ = handle.shutdown().await;
+            });
+        }
+        while chat_set.join_next().await.is_some() {}
+
+        // 3. Drain and concurrently terminate all live CLI PTY process trees.
+        let pty_handles = {
+            let mut guard = self.pty_handles.write().await;
+            std::mem::take(&mut *guard)
+        };
+        report.terminated_pty_handles = pty_handles.len();
+        let mut pty_set = tokio::task::JoinSet::new();
+        for (_sid, pty) in pty_handles {
+            pty_set.spawn(async move {
+                let _ = pty.terminate_tree().await;
+            });
+        }
+        while pty_set.join_next().await.is_some() {}
+
+        report
     }
 
     /// Returns all sessions ordered by overview priority (human-attention states first)
